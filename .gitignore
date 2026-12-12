@@ -10,3 +10,6 @@ logs/
 # Internal notes and plans stay local (only README.md is public)
 *.md
 !README.md
+
+# Local test tools and fixtures
+tools/
