@@ -17,7 +17,10 @@ struct MultitabApp: App {
                 .environmentObject(model.more)
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .background { model.store.saveNow() }
+            if phase == .background {
+                model.store.saveNow()
+                model.posts.saveNow()
+            }
         }
     }
 }

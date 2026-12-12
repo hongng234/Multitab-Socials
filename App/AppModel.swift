@@ -24,6 +24,14 @@ final class AppModel: ObservableObject {
         tumblr = TumblrFeedFetcher(model: self)
         // Khởi động bộ đọc sớm (nạp extract.js)
         DispatchQueue.global(qos: .utility).async { _ = JSEngine.shared }
+        // Bộ nhớ đệm: nạp lại bài đã bắt lần trước, dọn ảnh cũ nếu quá dung lượng
+        var valid = Set<String>()
+        for ws in store.state.workspaces { for t in ws.tabs { valid.insert(t.id) } }
+        for f in store.state.feeds { valid.insert(f.sourceTabId) }
+        let postStore: PostStore = posts
+        let validTabs = valid
+        Task { @MainActor in await postStore.loadCache(validTabs: validTabs) }
+        DispatchQueue.global(qos: .background).async { DiskImageCache.prune() }
         NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.pool.trim(keep: self?.focusedTabId) }
         }

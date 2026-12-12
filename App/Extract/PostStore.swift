@@ -59,6 +59,7 @@ final class PostStore: ObservableObject {
         }
         tabCounts[tabId] = tabMap.count
         bump()
+        scheduleSave()
     }
 
     /// Thêm một post lẻ (vd. dựng từ nút ⬇ trong trang) mà không gắn với tab
@@ -77,6 +78,7 @@ final class PostStore: ObservableObject {
         current.removeValue(forKey: tabId)
         tabCounts.removeValue(forKey: tabId)
         bump()
+        scheduleSave()
     }
 
     func clearTab(_ tabId: String) {
@@ -147,6 +149,134 @@ final class PostStore: ObservableObject {
             if hits[0].1 > hits[1].1 { return hits[0].0 }
         }
         return nil
+    }
+
+    // MARK: - Lưu xuống máy (mở lại app vẫn còn lưới Media)
+
+    /// Giữ tối đa bấy nhiêu post mới thấy nhất khi lưu
+    static let persistMax = 20000
+    private var saveTask: Task<Void, Never>?
+    private var dirty = false
+
+    nonisolated static var cacheURL: URL {
+        let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        return base.appendingPathComponent("posts-cache.json")
+    }
+
+    struct CacheFile: Codable {
+        var version = 1
+        var seq = 0
+        var posts: [Post] = []
+        var tabs: [String: [String: Int]] = [:]
+
+        init(seq: Int, posts: [Post], tabs: [String: [String: Int]]) {
+            self.seq = seq
+            self.posts = posts
+            self.tabs = tabs
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            version = c.int(.version, 1)
+            seq = c.int(.seq, 0)
+            posts = c.list(.posts, Post.self)
+            tabs = (try? c.decode([String: [String: Int]].self, forKey: .tabs)) ?? [:]
+        }
+    }
+
+    var savedCount: Int { posts.count }
+
+    private func scheduleSave() {
+        dirty = true
+        guard saveTask == nil else { return }
+        saveTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 5_000_000_000)
+            guard let self else { return }
+            self.saveTask = nil
+            self.saveNow()
+        }
+    }
+
+    /// Ghi ngay (gọi khi app vào nền). Bỏ qua tab ảo của màn hình nhập Following.
+    func saveNow() {
+        guard dirty else { return }
+        dirty = false
+        var newest: [String: Int] = [:]
+        for (t, m) in byTab where !t.hasPrefix("import:") {
+            for (k, s) in m where s > (newest[k] ?? 0) { newest[k] = s }
+        }
+        var ranked: [(key: String, value: Int)] = Array(newest)
+        ranked.sort { (a: (key: String, value: Int), b: (key: String, value: Int)) -> Bool in a.value > b.value }
+        if ranked.count > PostStore.persistMax { ranked = Array(ranked.prefix(PostStore.persistMax)) }
+        var keep = Set<String>()
+        var list: [Post] = []
+        for r in ranked {
+            if let p = posts[r.key] {
+                keep.insert(r.key)
+                list.append(p)
+            }
+        }
+        var tabs: [String: [String: Int]] = [:]
+        for (t, m) in byTab where !t.hasPrefix("import:") {
+            var f: [String: Int] = [:]
+            for (k, v) in m where keep.contains(k) { f[k] = v }
+            if !f.isEmpty { tabs[t] = f }
+        }
+        let file = CacheFile(seq: seq, posts: list, tabs: tabs)
+        let url = PostStore.cacheURL
+        DispatchQueue.global(qos: .utility).async {
+            do {
+                let data = try JSONEncoder().encode(file)
+                try data.write(to: url, options: .atomic)
+            } catch {
+                Log.add("cache", "save posts failed", error: error)
+            }
+        }
+    }
+
+    /// Nạp lúc mở app. validTabs: tab / nhóm còn tồn tại (bỏ post của tab đã xóa).
+    func loadCache(validTabs: Set<String>) async {
+        let url = PostStore.cacheURL
+        let file: CacheFile? = await Task.detached(priority: .utility) {
+            guard let data = try? Data(contentsOf: url) else { return nil }
+            return try? JSONDecoder().decode(CacheFile.self, from: data)
+        }.value
+        guard let file else { return }
+        // Post bắt được trong lúc đang nạp (trước) phải nằm trên post cũ (sau): cộng thêm file.seq
+        let live = byTab
+        for (t, m) in live {
+            var shifted: [String: Int] = [:]
+            for (k, s) in m { shifted[k] = s + file.seq }
+            byTab[t] = shifted
+        }
+        seq += file.seq
+        var older: [String] = []
+        for p in file.posts where posts[p.key] == nil {
+            posts[p.key] = p
+            older.append(p.key)
+        }
+        order = Array(older.reversed()) + order
+        for (t, m) in file.tabs where validTabs.contains(t) {
+            var tabMap = byTab[t] ?? [:]
+            for (k, s) in m where posts[k] != nil && tabMap[k] == nil { tabMap[k] = s }
+            byTab[t] = tabMap
+            tabCounts[t] = tabMap.count
+        }
+        bump()
+    }
+
+    /// Xóa toàn bộ post đã lưu (lưới Media trống cho tới khi các tab tải lại)
+    func clearAll() {
+        posts = [:]
+        order = []
+        byTab = [:]
+        current = [:]
+        tabCounts = [:]
+        dirty = false
+        saveTask?.cancel()
+        saveTask = nil
+        try? FileManager.default.removeItem(at: PostStore.cacheURL)
+        bump()
     }
 
     private func bump() {

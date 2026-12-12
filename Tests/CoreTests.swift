@@ -1,4 +1,6 @@
 import XCTest
+import ImageIO
+import CoreGraphics
 @testable import Multitab
 
 final class PlatformsTests: XCTestCase {
@@ -245,5 +247,62 @@ final class FeedsTests: XCTestCase {
         let items = store.mediaItems(tabIds: ["t1", "feed:f"], users: ["abc"], platform: "tumblr", byDate: true)
         XCTAssertEqual(items.map(\.post.postId), ["3", "1"])
         XCTAssertEqual(store.mediaItems(tabIds: ["t1"]).count, 2)
+    }
+}
+
+final class CacheTests: XCTestCase {
+    private func post(_ id: String) -> Post {
+        Post(platform: "tumblr", postId: id, user: "abc", date: 1_700_000_000_000, postUrl: "https://www.tumblr.com/abc/\(id)", media: [])
+    }
+
+    func testCacheFileRoundTrip() throws {
+        let f = PostStore.CacheFile(seq: 7, posts: [post("1"), post("2")], tabs: ["t1": ["tumblr:1": 3, "tumblr:2": 7]])
+        let data = try JSONEncoder().encode(f)
+        let back = try JSONDecoder().decode(PostStore.CacheFile.self, from: data)
+        XCTAssertEqual(back.seq, 7)
+        XCTAssertEqual(back.posts.map(\.postId), ["1", "2"])
+        XCTAssertEqual(back.tabs["t1"]?["tumblr:2"], 7)
+        // File hỏng một phần vẫn đọc được phần còn lại
+        let bad = #"{"seq":2,"posts":[{"platform":"tumblr","postId":"9","media":[]},{"x":1}],"tabs":{"t1":{"tumblr:9":1}}}"#
+        let lenient = try JSONDecoder().decode(PostStore.CacheFile.self, from: Data(bad.utf8))
+        XCTAssertEqual(lenient.posts.count, 1)
+    }
+
+    @MainActor
+    func testLoadCacheKeepsLiveOnTop() async throws {
+        let f = PostStore.CacheFile(seq: 2, posts: [post("old1"), post("old2")], tabs: ["t1": ["tumblr:old1": 1, "tumblr:old2": 2], "gone": ["tumblr:old1": 1]])
+        try JSONEncoder().encode(f).write(to: PostStore.cacheURL)
+        defer { try? FileManager.default.removeItem(at: PostStore.cacheURL) }
+        let store = PostStore()
+        store.ingest(tabId: "t1", list: [post("new")])
+        await store.loadCache(validTabs: ["t1"])
+        XCTAssertNotNil(store.get(platform: "tumblr", postId: "old1"))
+        XCTAssertEqual(store.tabCounts["t1"], 3)
+        XCTAssertNil(store.tabCounts["gone"])
+        let items = store.mediaItems(tabIds: ["t1"], users: nil, platform: nil, byDate: false)
+        _ = items // post không có media → lưới trống; chỉ kiểm tra không lỗi
+    }
+
+    func testAnimatedDecoderGif() throws {
+        let data = NSMutableData()
+        let dest = try XCTUnwrap(CGImageDestinationCreateWithData(data, "com.compuserve.gif" as CFString, 3, nil))
+        for i in 0..<3 {
+            let ctx = try XCTUnwrap(CGContext(data: nil, width: 40, height: 30, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            ctx.setFillColor(CGColor(red: CGFloat(i) / 3, green: 0, blue: 0, alpha: 1))
+            ctx.fill(CGRect(x: 0, y: 0, width: 40, height: 30))
+            let props = [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFDelayTime: 0.2]] as CFDictionary
+            CGImageDestinationAddImage(dest, try XCTUnwrap(ctx.makeImage()), props)
+        }
+        XCTAssertTrue(CGImageDestinationFinalize(dest))
+        let img = try XCTUnwrap(AnimatedDecoder.decode(data as Data, maxPixel: 1000))
+        XCTAssertEqual(img.images?.count, 3)
+        XCTAssertEqual(img.duration, 0.6, accuracy: 0.05)
+    }
+
+    func testIsAnimatedImage() {
+        var m = Media(id: "1", type: .gif, url: "https://64.media.tumblr.com/x/s540x810/a.gif", ext: "gif")
+        XCTAssertTrue(m.isAnimatedImage)
+        m = Media(id: "2", type: .gif, url: "https://video.twimg.com/tweet_video/a.mp4", ext: "mp4")
+        XCTAssertFalse(m.isAnimatedImage)
     }
 }

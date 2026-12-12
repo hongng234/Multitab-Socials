@@ -354,9 +354,6 @@ struct Media: Codable, Hashable, Identifiable {
         let u = (view ?? url ?? "").lowercased()
         return u.contains(".gif") || u.contains(".webp")
     }
-
-    /// Ảnh động để xem: ưu tiên bản .gifv (WebP, nhẹ hơn), không có thì file gốc
-    var animatedImageUrl: String? { view ?? url ?? thumb }
 }
 
 struct Post: Codable, Hashable, Identifiable {

@@ -1,6 +1,40 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
+/// Bộ nhớ đệm: bài đã bắt + ảnh đã tải, giữ qua các lần mở app
+struct CacheSection: View {
+    @EnvironmentObject private var model: AppModel
+    @EnvironmentObject private var posts: PostStore
+    @State private var bytes: Int64 = 0
+    @State private var askClear = false
+
+    var body: some View {
+        Section {
+            LabeledContent(tr("cachePosts"), value: "\(posts.savedCount)")
+            LabeledContent(tr("cacheImages"), value: ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))
+            Button(tr("cacheClear"), role: .destructive) { askClear = true }
+        } header: {
+            Text(tr("cache"))
+        } footer: {
+            Text(tr("cacheNote"))
+        }
+        .task { await refresh() }
+        .confirmationDialog(tr("cacheClearAsk"), isPresented: $askClear, titleVisibility: .visible) {
+            Button(tr("cacheClear"), role: .destructive) {
+                posts.clearAll()
+                Task {
+                    await Task.detached { DiskImageCache.clear() }.value
+                    await refresh()
+                }
+            }
+        }
+    }
+
+    private func refresh() async {
+        bytes = await Task.detached(priority: .utility) { DiskImageCache.usage().bytes }.value
+    }
+}
+
 struct SettingsScreen: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var store: AppStore
@@ -84,6 +118,8 @@ struct SettingsScreen: View {
                 } footer: {
                     Text(tr("bkNoLogin"))
                 }
+
+                CacheSection()
 
                 Section(tr("about")) {
                     LabeledContent(tr("version"), value: AppInfo.current.version)

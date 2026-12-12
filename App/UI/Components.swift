@@ -2,6 +2,7 @@ import SwiftUI
 import UIKit
 import ImageIO
 import WebKit
+import CryptoKit
 
 func tr(_ key: String, _ args: [String: Any] = [:]) -> String { L10n.t(key, args) }
 
@@ -11,6 +12,81 @@ extension Color {
         if s.hasPrefix("#") { s.removeFirst() }
         let v = UInt64(s, radix: 16) ?? 0x888888
         self.init(red: Double((v >> 16) & 0xff) / 255, green: Double((v >> 8) & 0xff) / 255, blue: Double(v & 0xff) / 255)
+    }
+}
+
+// MARK: - Ảnh đã tải lưu trên máy (mở lại app không phải tải lại)
+
+enum DiskImageCache {
+    /// Quá cỡ này thì xóa bớt ảnh lâu không dùng tới còn 80%
+    static let maxBytes: Int64 = 400 * 1024 * 1024
+    /// File lớn hơn thì không lưu (ảnh động rất dài)
+    static let maxFile = 25 * 1024 * 1024
+    private static let lock = NSLock()
+    private static var writes = 0
+
+    static var dir: URL {
+        let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        let d = base.appendingPathComponent("img", isDirectory: true)
+        try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+        return d
+    }
+
+    static func file(for url: String) -> URL {
+        let h = SHA256.hash(data: Data(url.utf8)).map { String(format: "%02x", $0) }.joined()
+        return dir.appendingPathComponent(h)
+    }
+
+    static func read(_ url: String) -> Data? {
+        let f = file(for: url)
+        guard let d = try? Data(contentsOf: f), !d.isEmpty else { return nil }
+        // Đánh dấu vừa dùng (khi dọn, ảnh lâu không dùng bị xóa trước)
+        try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: f.path)
+        return d
+    }
+
+    static func write(_ data: Data, for url: String) {
+        guard !url.hasPrefix("data:"), !data.isEmpty, data.count <= maxFile else { return }
+        try? data.write(to: file(for: url), options: .atomic)
+        lock.lock()
+        writes += 1
+        let pruneNow = writes % 200 == 0
+        lock.unlock()
+        if pruneNow { prune() }
+    }
+
+    /// Tổng dung lượng (byte) và số file
+    static func usage() -> (bytes: Int64, files: Int) {
+        let keys: [URLResourceKey] = [.fileSizeKey]
+        let list = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: keys)) ?? []
+        var total: Int64 = 0
+        for f in list { total += Int64((try? f.resourceValues(forKeys: Set(keys)))?.fileSize ?? 0) }
+        return (total, list.count)
+    }
+
+    static func prune() {
+        let keys: [URLResourceKey] = [.fileSizeKey, .contentModificationDateKey]
+        guard let list = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: keys) else { return }
+        var items: [(url: URL, size: Int64, date: Date)] = []
+        var total: Int64 = 0
+        for f in list {
+            let v = try? f.resourceValues(forKeys: Set(keys))
+            let size = Int64(v?.fileSize ?? 0)
+            total += size
+            items.append((f, size, v?.contentModificationDate ?? .distantPast))
+        }
+        guard total > maxBytes else { return }
+        items.sort { $0.date < $1.date }
+        let target = maxBytes * 8 / 10
+        for it in items {
+            if total <= target { break }
+            try? FileManager.default.removeItem(at: it.url)
+            total -= it.size
+        }
+    }
+
+    static func clear() {
+        try? FileManager.default.removeItem(at: dir)
     }
 }
 
@@ -46,9 +122,12 @@ actor ImageLoader {
             var data: Data?
             if urlString.hasPrefix("data:") {
                 if let comma = urlString.firstIndex(of: ",") { data = Data(base64Encoded: String(urlString[urlString.index(after: comma)...])) }
+            } else if let cached = DiskImageCache.read(urlString) {
+                data = cached
             } else if let url = URL(string: urlString) {
                 let req = Net.request(url, cookies: cookies, platform: platform)
                 data = try? await Net.data(req).0
+                if let data { DiskImageCache.write(data, for: urlString) }
             }
             guard let data else { return nil }
             return ImageLoader.decode(data, maxPixel: maxPixel)
@@ -191,15 +270,23 @@ struct AnimatedRemoteImage: View {
     private func load() async {
         image = nil
         failed = false
-        guard let s = media.animatedImageUrl, let url = URL(string: s) else {
+        var link = media.view ?? media.url
+        if link == nil { link = await model.downloader.playableUrl(for: media, accountId: accountId) }
+        guard let s = link, let url = URL(string: s) else {
             failed = true
             return
         }
-        let cookies = await model.accounts.cookies(for: accountId)
-        let req = Net.request(url, cookies: cookies, platform: platform)
         let maxPixel = max(UIScreen.main.bounds.width, UIScreen.main.bounds.height) * UIScreen.main.scale
         do {
-            let data = try await Net.data(req).0
+            let data: Data
+            if let cached = await Task.detached(priority: .userInitiated, operation: { DiskImageCache.read(s) }).value {
+                data = cached
+            } else {
+                let cookies = await model.accounts.cookies(for: accountId)
+                let req = Net.request(url, cookies: cookies, platform: platform)
+                data = try await Net.data(req).0
+                Task.detached(priority: .utility) { DiskImageCache.write(data, for: s) }
+            }
             let img = await Task.detached(priority: .userInitiated) { AnimatedDecoder.decode(data, maxPixel: maxPixel) }.value
             if Task.isCancelled { return }
             image = img
