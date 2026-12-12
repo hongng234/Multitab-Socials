@@ -8,9 +8,9 @@ import Foundation
 @MainActor
 final class TumblrFeedFetcher {
     /// Mỗi lượt lấy tối đa bấy nhiêu blog, chạy song song bấy nhiêu yêu cầu (nhẹ tay với API: giới hạn 1000 lần/giờ)
-    static let blogsPerRound = 10
-    static let parallel = 3
-    static let pageSize = 20
+    nonisolated static let blogsPerRound = 10
+    nonisolated static let parallel = 3
+    nonisolated static let pageSize = 20
 
     struct BlogState {
         var offset = 0
@@ -83,7 +83,8 @@ final class TumblrFeedFetcher {
                 for (blog, st) in batch {
                     group.addTask {
                         do {
-                            return (blog, .success(try await TumblrFeedFetcher.fetchPage(blog: blog, key: key, offset: st.offset)))
+                            let page = try await TumblrFeedFetcher.fetchPage(blog: blog, key: key, offset: st.offset)
+                            return (blog, .success(page))
                         } catch {
                             return (blog, .failure(error))
                         }

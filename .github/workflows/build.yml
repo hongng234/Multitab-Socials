@@ -55,6 +55,7 @@ jobs:
             -destination "id=${{ steps.sim.outputs.udid }}" \
             -derivedDataPath build/test \
             CODE_SIGNING_ALLOWED=NO > logs/test.log 2>&1; then
+            grep -E "error:" logs/test.log | sed -E 's#^/Users/runner/work/[^/]+/[^/]+/##' | sort -u | head -20 | while IFS= read -r l; do echo "::error::$l"; done
             grep -E "error:|failed|FAILED|XCTAssert" logs/test.log | head -200
             tail -40 logs/test.log
             exit 1
@@ -72,6 +73,7 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             CURRENT_PROJECT_VERSION=${{ steps.ver.outputs.build }} \
             MT_BUILD_DATE="${{ steps.ver.outputs.date }}" > logs/sim.log 2>&1; then
+            grep -E "error:" logs/sim.log | sed -E 's#^/Users/runner/work/[^/]+/[^/]+/##' | sort -u | head -20 | while IFS= read -r l; do echo "::error::$l"; done
             grep -E "error:" -A3 logs/sim.log | head -200
             exit 1
           fi
@@ -93,6 +95,7 @@ jobs:
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
             CURRENT_PROJECT_VERSION=${{ steps.ver.outputs.build }} \
             MT_BUILD_DATE="${{ steps.ver.outputs.date }}" > logs/device.log 2>&1; then
+            grep -E "error:" logs/device.log | sed -E 's#^/Users/runner/work/[^/]+/[^/]+/##' | sort -u | head -20 | while IFS= read -r l; do echo "::error::$l"; done
             grep -E "error:" -A3 logs/device.log | head -300
             exit 1
           fi
