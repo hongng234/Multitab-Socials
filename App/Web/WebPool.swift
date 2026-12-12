@@ -120,6 +120,45 @@ final class WebPool: ObservableObject {
         return img
     }
 
+    // MARK: - Chạy nền khi không hiển thị
+
+    /// iOS tạm dừng trang không nằm trong cửa sổ (đồng hồ JS chậm lại, trang không biết đã cuộn tới cuối
+    /// nên không tải thêm bài). Khi cần cuộn một trang đang không xem, đặt nó vào một khung nằm sau
+    /// toàn bộ giao diện, gần như trong suốt và không nhận chạm, để trang chạy như đang được xem.
+    private var parking: UIView?
+
+    private func parkingView() -> UIView? {
+        if let p = parking, p.window != nil { return p }
+        let windows = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap(\.windows)
+        guard let window = windows.first(where: \.isKeyWindow) ?? windows.first else { return nil }
+        let p = parking ?? UIView()
+        p.frame = window.bounds
+        p.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        p.isUserInteractionEnabled = false
+        p.alpha = 0.02
+        p.clipsToBounds = true
+        window.insertSubview(p, at: 0)
+        parking = p
+        return p
+    }
+
+    /// Đặt trang vào khung chạy nền nếu nó đang không hiện ở đâu
+    func park(_ w: WebTab) {
+        guard w.webView.superview == nil, let p = parkingView() else { return }
+        w.webView.removeFromSuperview()
+        w.webView.translatesAutoresizingMaskIntoConstraints = true
+        w.webView.frame = p.bounds
+        w.webView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        p.addSubview(w.webView)
+    }
+
+    /// Bỏ trang khỏi khung chạy nền (nếu nó còn ở đó; màn hình Web có thể đã lấy nó đi)
+    func unpark(_ w: WebTab) {
+        if let p = parking, w.webView.superview === p { w.webView.removeFromSuperview() }
+    }
+
     // MARK: - Cài đặt
 
     func applyConfig() {

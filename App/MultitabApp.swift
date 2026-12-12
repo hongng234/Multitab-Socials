@@ -14,6 +14,7 @@ struct MultitabApp: App {
                 .environmentObject(model.history)
                 .environmentObject(model.downloader)
                 .environmentObject(model.pool)
+                .environmentObject(model.more)
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .background { model.store.saveNow() }

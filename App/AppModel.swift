@@ -10,6 +10,7 @@ final class AppModel: ObservableObject {
     private(set) var accounts: AccountStores!
     private(set) var pool: WebPool!
     private(set) var downloader: Downloader!
+    private(set) var more: MoreLoader!
 
     init() {
         store = AppStore()
@@ -18,6 +19,7 @@ final class AppModel: ObservableObject {
         accounts = AccountStores(app: store)
         pool = WebPool(model: self)
         downloader = Downloader(model: self)
+        more = MoreLoader(model: self)
         // Khởi động bộ đọc sớm (nạp extract.js)
         DispatchQueue.global(qos: .utility).async { _ = JSEngine.shared }
         NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main) { [weak self] _ in

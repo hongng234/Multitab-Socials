@@ -29,8 +29,10 @@ struct MediaGridView: View {
     @EnvironmentObject private var posts: PostStore
     @EnvironmentObject private var history: DownloadHistory
     @EnvironmentObject private var downloader: Downloader
+    @EnvironmentObject private var more: MoreLoader
 
     @State private var search = ""
+    @State private var footerVisible = false
     @State private var selecting = false
     @State private var selected = Set<String>()
     @State private var lightbox: LightboxRoute?
@@ -61,27 +63,51 @@ struct MediaGridView: View {
                 VStack(spacing: 10) {
                     Image(systemName: "photo.on.rectangle").font(.system(size: 44)).foregroundStyle(.secondary)
                     Text(tr("mediaEmpty")).multilineTextAlignment(.center).foregroundStyle(.secondary)
+                    if !tabIds.isEmpty {
+                        loadMoreButton.buttonStyle(.bordered).padding(.top, 6)
+                    }
                 }
                 .padding(.top, 80)
                 .padding(.horizontal, 30)
             } else {
-                Text(tr("mediaCount", ["n": list.count]))
-                    .font(.caption).foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 10).padding(.top, 4)
-                MasonryGrid(items: list, columns: cols) { item in
-                    MediaCell(item: item, selecting: selecting, selected: selected.contains(item.id))
-                        .onTapGesture { tap(item, in: list) }
-                        .contextMenu { cellMenu(item) }
+                LazyVStack(spacing: 0) {
+                    Text(tr("mediaCount", ["n": list.count]))
+                        .font(.caption).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 10).padding(.top, 4)
+                    MasonryGrid(items: list, columns: cols) { item in
+                        MediaCell(item: item, selecting: selecting, selected: selected.contains(item.id))
+                            .onTapGesture { tap(item, in: list) }
+                            .contextMenu { cellMenu(item) }
+                    }
+                    .padding(.horizontal, 4)
+                    loadMoreFooter
                 }
-                .padding(.horizontal, 4)
             }
+        }
+        .refreshable {
+            more.resetEnd()
+            await runLoadMore(manual: true)
         }
         .searchable(text: $search, prompt: tr("mediaSearch"))
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarLeading) { filterMenu }
+            ToolbarItem(placement: .topBarTrailing) {
+                if more.loading {
+                    ProgressView()
+                } else {
+                    Button {
+                        more.resetEnd()
+                        Task { await runLoadMore(manual: true) }
+                    } label: {
+                        Image(systemName: "arrow.down.to.line.circle")
+                    }
+                    .accessibilityLabel(tr("loadMore"))
+                    .disabled(tabIds.isEmpty)
+                }
+            }
             ToolbarItem(placement: .topBarTrailing) {
                 Button(selecting ? tr("done") : tr("select")) {
                     selecting.toggle()
@@ -117,6 +143,72 @@ struct MediaGridView: View {
         }
         .fullScreenCover(item: $lightbox) { r in
             LightboxView(items: r.items, index: r.index)
+        }
+    }
+
+    // MARK: - Tải thêm
+
+    private var loadMoreButton: some View {
+        Button {
+            more.resetEnd()
+            Task { await runLoadMore(manual: true) }
+        } label: {
+            Label(tr("loadMore"), systemImage: "arrow.down.to.line")
+        }
+        .disabled(more.loading)
+    }
+
+    /// Cuối lưới: đang tải / hết bài + Thử lại / (khi tìm kiếm) nút Tải thêm.
+    /// Hiện ra trên màn hình thì tự tải thêm.
+    private var loadMoreFooter: some View {
+        VStack(spacing: 8) {
+            if more.loading {
+                HStack(spacing: 8) {
+                    ProgressView()
+                    Text(tr("loadingMore")).foregroundStyle(.secondary)
+                }
+            } else if more.reachedEnd(tabIds) {
+                Text(tr("noMore")).foregroundStyle(.secondary)
+                Button(tr("retry")) {
+                    more.resetEnd()
+                    Task { await runLoadMore(manual: true) }
+                }
+                .buttonStyle(.bordered)
+            } else if !search.trimmed.isEmpty {
+                Text(tr("searchNoAuto")).font(.footnote).foregroundStyle(.secondary)
+                loadMoreButton.buttonStyle(.bordered)
+            }
+        }
+        .font(.callout)
+        .frame(maxWidth: .infinity, minHeight: 60)
+        .padding(.vertical, 12)
+        .onAppear {
+            footerVisible = true
+            autoLoad()
+        }
+        .onDisappear { footerVisible = false }
+    }
+
+    /// Tự tải thêm khi cuối lưới đang hiện (không khi đang tìm, hoặc đã hết bài)
+    private func autoLoad() {
+        guard footerVisible, !more.loading, search.trimmed.isEmpty, !tabIds.isEmpty, !more.reachedEnd(tabIds) else { return }
+        Task {
+            await runLoadMore(manual: false)
+            // Lượt này không có gì mới mà cuối lưới vẫn đang hiện: thử tiếp (tối đa 3 lượt rỗng)
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            autoLoad()
+        }
+    }
+
+    private func runLoadMore(manual: Bool) async {
+        let r = await more.loadMore(tabIds: tabIds)
+        guard manual else { return }
+        if r.tabs == 0 {
+            show(tr("moreNoTabs"))
+        } else if r.added > 0 {
+            show(tr("moreAdded", ["n": r.added]))
+        } else {
+            show(tr("moreNone"))
         }
     }
 

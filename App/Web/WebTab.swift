@@ -173,6 +173,32 @@ final class WebTab: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelega
         webView.evaluateJavaScript("window.__mtPage && window.__mtPage.autoscroll(\(times), 4)", completionHandler: nil)
     }
 
+    /// Cuộn `times` lần rồi chờ trang báo xong (dùng cho "Tải thêm" của Media).
+    /// Trang không trả lời thì thôi sau một lúc.
+    func scrollAndWait(times: Int) async {
+        guard !scrolling else { return }
+        autoscroll(times: times)
+        let deadline = Date().addingTimeInterval(15 + Double(times) * 2.5)
+        while scrolling, Date() < deadline {
+            try? await Task.sleep(nanoseconds: 300_000_000)
+        }
+        if scrolling {
+            stopScroll()
+            scrolling = false
+        }
+    }
+
+    /// Chờ trang vừa mở tải xong (để page.js sẵn sàng), tối đa `timeout` giây
+    func waitUntilLoaded(timeout: Double = 15) async {
+        let deadline = Date().addingTimeInterval(timeout)
+        try? await Task.sleep(nanoseconds: 500_000_000)
+        while (webView.isLoading || webView.url == nil), Date() < deadline {
+            try? await Task.sleep(nanoseconds: 300_000_000)
+        }
+        // Trang mạng xã hội còn vẽ tiếp sau khi tải xong
+        try? await Task.sleep(nanoseconds: 1_500_000_000)
+    }
+
     func stopScroll() {
         tgStop = true
         webView.evaluateJavaScript("window.__mtPage && window.__mtPage.stop()", completionHandler: nil)
