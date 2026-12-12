@@ -64,11 +64,16 @@ final class TumblrFeedFetcher {
             result.problem = L10n.t("tbRateLimited")
             return result
         }
-        let candidates = feed.users
-            .map { ($0, blogs[feed.id + ":" + $0] ?? BlogState()) }
-            .filter { !$0.1.done }
-            .sorted { $0.1.oldest != $1.1.oldest ? $0.1.oldest > $1.1.oldest : $0.0 < $1.0 }
-            .prefix(TumblrFeedFetcher.blogsPerRound)
+        var pending: [(String, BlogState)] = []
+        for name in feed.users {
+            let st: BlogState = blogs[feed.id + ":" + name] ?? BlogState()
+            if !st.done { pending.append((name, st)) }
+        }
+        pending.sort { (a: (String, BlogState), b: (String, BlogState)) -> Bool in
+            if a.1.oldest != b.1.oldest { return a.1.oldest > b.1.oldest }
+            return a.0 < b.0
+        }
+        let candidates: [(String, BlogState)] = Array(pending.prefix(TumblrFeedFetcher.blogsPerRound))
         if candidates.isEmpty {
             result.finished = true
             return result

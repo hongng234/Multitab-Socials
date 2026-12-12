@@ -115,7 +115,10 @@ final class PostStore: ObservableObject {
             }
         }
         if byDate {
-            list.sort { $0.0.date != $1.0.date ? $0.0.date > $1.0.date : $0.1 > $1.1 }
+            list.sort { (a: (Post, Int, String), b: (Post, Int, String)) -> Bool in
+                if a.0.date != b.0.date { return a.0.date > b.0.date }
+                return a.1 > b.1
+            }
         } else {
             list.sort { $0.1 > $1.1 }
         }
