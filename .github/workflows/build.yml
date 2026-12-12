@@ -135,3 +135,18 @@ jobs:
           files: |
             Multitab.ipa
             screenshots/home.png
+
+      # Chỉ giữ 2 bản phát hành mới nhất (xóa bản cũ cùng tag của nó)
+      - name: Dọn bản phát hành cũ
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --json tagName,createdAt \
+            --jq 'sort_by(.createdAt) | reverse | .[2:] | .[].tagName' \
+          | while IFS= read -r tag; do
+              [ -n "$tag" ] || continue
+              echo "Xóa $tag"
+              gh release delete "$tag" --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag || true
+            done
