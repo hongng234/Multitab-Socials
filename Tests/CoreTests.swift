@@ -178,3 +178,72 @@ final class LogTests: XCTestCase {
         XCTAssertTrue(Log.header().contains("iOS "))
     }
 }
+
+final class FeedsTests: XCTestCase {
+    func testNormalizeBlog() {
+        XCTAssertEqual(Feeds.normalizeBlog("t:service4cops"), "service4cops")
+        XCTAssertEqual(Feeds.normalizeBlog("t service4cops"), "service4cops")
+        XCTAssertEqual(Feeds.normalizeBlog("tumblr: Service4Cops"), "service4cops")
+        XCTAssertEqual(Feeds.normalizeBlog("@abc"), "abc")
+        XCTAssertEqual(Feeds.normalizeBlog("https://www.tumblr.com/abc-def/123456"), "abc-def")
+        XCTAssertEqual(Feeds.normalizeBlog("https://abc.tumblr.com/post/1"), "abc")
+        XCTAssertEqual(Feeds.normalizeBlog("tumblr.com/blog/view/abc"), "abc")
+        XCTAssertEqual(Feeds.normalizeBlog("service4cops"), "service4cops")
+        XCTAssertNil(Feeds.normalizeBlog(""))
+        XCTAssertNil(Feeds.normalizeBlog("a b c"))
+        XCTAssertNil(Feeds.normalizeBlog("x:abc!"))
+    }
+
+    func testParseInput() {
+        XCTAssertEqual(Feeds.parseInput("t service4cops"), ["service4cops"])
+        XCTAssertEqual(Feeds.parseInput("t: abc, def\n@ghi"), ["abc", "def", "ghi"])
+        XCTAssertEqual(Feeds.parseInput("t:abc t:def"), ["abc", "def"])
+    }
+
+    func testCleanListDedupes() {
+        XCTAssertEqual(Feeds.cleanList(["Abc", "abc", "t:def", "bad name!"]), ["abc", "def"])
+    }
+
+    func testFeedDecodeLenient() throws {
+        let json = #"{"id":"f1","name":"","kind":"users","users":["T:Abc","abc","x"],"useApi":"1"}"#
+        let f = try JSONDecoder().decode(MediaFeed.self, from: Data(json.utf8))
+        XCTAssertEqual(f.name, "Feed")
+        XCTAssertEqual(f.users, ["abc", "x"])
+        XCTAssertTrue(f.useApi)
+        XCTAssertEqual(f.accountId, "default")
+        XCTAssertEqual(f.sourceTabId, "feed:f1")
+        XCTAssertThrowsError(try JSONDecoder().decode(MediaFeed.self, from: Data(#"{"id":"f2","kind":"nope"}"#.utf8)))
+    }
+
+    func testStateKeepsFeeds() throws {
+        let json = #"{"workspaces":[{"id":"w","name":"A","tabs":[]}],"accounts":[{"id":"default","name":""}],"feeds":[{"id":"f1","name":"F","kind":"tumblrDashboard","accountId":"gone"}]}"#
+        let s = try JSONDecoder().decode(AppState.self, from: Data(json.utf8))
+        XCTAssertEqual(s.feeds.count, 1)
+        XCTAssertEqual(s.feeds[0].accountId, "default")
+    }
+
+    func testTumblrPageParse() {
+        let body = #"{"meta":{"status":200},"response":{"total_posts":45,"posts":[{"id_string":"1","timestamp":1765000000},{"id_string":"2","timestamp":1764000000}]}}"#
+        let p = TumblrFeedFetcher.parsePage(body)
+        XCTAssertEqual(p.rawCount, 2)
+        XCTAssertEqual(p.total, 45)
+        XCTAssertEqual(p.oldest, 1764000000 * 1000)
+        let url = TumblrFeedFetcher.pageUrl(blog: "abc", key: "K", offset: 40)?.absoluteString ?? ""
+        XCTAssertTrue(url.hasPrefix("https://api.tumblr.com/v2/blog/abc/posts?"))
+        XCTAssertTrue(url.contains("offset=40"))
+        XCTAssertTrue(url.contains("npf=true"))
+    }
+
+    @MainActor
+    func testMediaItemsUserFilter() {
+        let store = PostStore()
+        func post(_ id: String, _ user: String, _ date: Double) -> Post {
+            Post(platform: "tumblr", postId: id, user: user, date: date, postUrl: "", media: [Media(id: "m" + id, type: .photo, url: "u", ext: "jpg")])
+        }
+        store.ingest(tabId: "t1", list: [post("1", "Abc", 100), post("2", "other", 300)])
+        store.ingest(tabId: "feed:f", list: [post("3", "abc", 200), post("1", "Abc", 100)])
+        let items = store.mediaItems(tabIds: ["t1", "feed:f"], users: ["abc"], platform: "tumblr", byDate: true)
+        XCTAssertEqual(items.map(\.post.postId), ["3", "1"])
+        XCTAssertEqual(store.mediaItems(tabIds: ["t1"]).count, 2)
+    }
+}

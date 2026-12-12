@@ -59,7 +59,7 @@ struct LightboxView: View {
 
     @ViewBuilder
     private func page(_ it: MediaItem) -> some View {
-        let acc = store.tab(it.tabId)?.accountId ?? "default"
+        let acc = store.accountId(forTab: it.tabId)
         let platform = PlatformID(rawValue: it.post.platform)
         if it.media.type == .photo {
             ZoomableRemoteImage(url: it.media.bigImage, platform: platform, accountId: acc, zoomed: $zoomed)
@@ -83,13 +83,13 @@ struct LightboxView: View {
                         show(tr("bulkResult", ["n": r.queued, "s": r.skipped]))
                     } label: { Label(tr("download"), systemImage: "arrow.down.circle") }
                     Button {
-                        let acc = store.tab(item.tabId)?.accountId ?? "default"
+                        let acc = store.accountId(forTab: item.tabId)
                         let r = downloader.enqueue(post: item.post, accountId: acc)
                         show(tr("bulkResult", ["n": r.queued, "s": r.skipped]))
                     } label: { Label(tr("downloadPost", ["n": item.post.media.count]), systemImage: "square.stack") }
                     if !item.post.postUrl.isEmpty {
                         Button {
-                            let acc = store.tab(item.tabId)?.accountId ?? "default"
+                            let acc = store.accountId(forTab: item.tabId)
                             _ = store.addTab(quick: item.post.postUrl, accountId: acc)
                             show(tr("openedInNewTab"))
                         } label: { Label(tr("openPostTab"), systemImage: "plus.square.on.square") }

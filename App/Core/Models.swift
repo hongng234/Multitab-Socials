@@ -214,6 +214,8 @@ struct AppState: Codable {
     var fbNames: [String: String] = [:]
     /// Chỉ có trên iPhone: mã kho cookie (UUID) của từng tài khoản
     var accountStores: [String: String] = [:]
+    /// Chỉ có trên iPhone: Nhóm Media (Tumblr Following, nhóm theo danh sách user)
+    var feeds: [MediaFeed] = []
 
     static func fresh() -> AppState {
         let ws = Workspace(name: "Feeds")
@@ -251,6 +253,11 @@ struct AppState: Codable {
         tgNames = c.strDict(.tgNames)
         fbNames = c.strDict(.fbNames)
         accountStores = c.strDict(.accountStores)
+        feeds = c.list(.feeds, MediaFeed.self).map { f in
+            var f2 = f
+            if !accIds.contains(f2.accountId) { f2.accountId = "default" }
+            return f2
+        }
     }
 }
 

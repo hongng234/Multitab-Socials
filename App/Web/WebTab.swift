@@ -39,6 +39,8 @@ final class WebTab: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelega
     @Published private(set) var canGoForward = false
     @Published private(set) var scrolling = false
     @Published private(set) var scrollCount = 0
+    /// Trang tumblr.com/following: tên các blog đọc được (để nhập vào Nhóm Media). Chỉ đọc.
+    @Published private(set) var foundBlogs: [String] = []
     /// Đang tải file từ Telegram Web qua trang này (không cho ngủ)
     var busyCount = 0
     var lastUsed = Date()
@@ -254,6 +256,7 @@ final class WebTab: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelega
         switch k {
         case "cap":
             guard let u = body["u"] as? String, let b = body["b"] as? String else { return }
+            if u.contains("/user/following") { collectBlogs(json: b) }
             let platform = Platforms.detect(u) ?? Platforms.detect(currentUrl)
             guard let platform else { return }
             ingest(platform: platform.rawValue, body: b)
@@ -326,6 +329,52 @@ final class WebTab: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelega
             let js = "window.__mtPage && window.__mtPage.result(\(token), \(r.ok), \(jsString(r.label)), \(jsString(r.message)))"
             webView.evaluateJavaScript(js, completionHandler: nil)
         }
+    }
+
+    // MARK: - Danh sách blog đang follow (trang tumblr.com/following)
+
+    /// Response của trang Following: {"response":{"blogs":[{"name":...}]}} (đọc mảng "blogs" ở bất kỳ đâu)
+    private func collectBlogs(json: String) {
+        guard let d = json.data(using: .utf8), let root = try? JSONSerialization.jsonObject(with: d) else { return }
+        var names: [String] = []
+        func walk(_ x: Any, depth: Int) {
+            guard depth < 8 else { return }
+            if let dict = x as? [String: Any] {
+                if let arr = dict["blogs"] as? [[String: Any]] {
+                    names += arr.compactMap { $0["name"] as? String }
+                }
+                for v in dict.values { walk(v, depth: depth + 1) }
+            } else if let arr = x as? [Any] {
+                for v in arr { walk(v, depth: depth + 1) }
+            }
+        }
+        walk(root, depth: 0)
+        addFound(names)
+    }
+
+    private func addFound(_ names: [String]) {
+        let add = Feeds.cleanList(names).filter { !foundBlogs.contains($0) }
+        if !add.isEmpty { foundBlogs += add }
+    }
+
+    private static let reservedPaths: Set<String> = [
+        "dashboard", "explore", "settings", "inbox", "following", "followers", "likes", "new", "search", "tagged",
+        "communities", "account", "help", "about", "login", "register", "privacy", "policy", "apps", "blog",
+        "activity", "changes", "docs", "premium", "live", "tumblrmart", "domains", "reblog", "post", "mobile",
+        "terms", "legal", "jobs", "support", "logout", "onboarding", "drafts", "queue", "messaging", "tv", "s",
+    ]
+
+    /// Dự phòng: quét link tới blog trên trang (khi không đọc được dữ liệu)
+    func scanFollowingLinks() async {
+        let js = "[...document.querySelectorAll('main a[href], [role=main] a[href]')].map(a => a.href)"
+        guard let hrefs = try? await webView.evaluateJavaScript(js) as? [String] else { return }
+        var names: [String] = []
+        for h in hrefs {
+            guard let m = h.firstMatch("^https://(?:www\\.)?tumblr\\.com/([A-Za-z0-9-]+)/?$"),
+                  !WebTab.reservedPaths.contains(m[1].lowercased()) else { continue }
+            names.append(m[1])
+        }
+        addFound(names)
     }
 
     // MARK: - Đọc dữ liệu nhúng sẵn trong trang (thay cho scanScripts của bản Windows)

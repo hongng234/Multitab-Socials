@@ -163,6 +163,51 @@ final class AppStore: ObservableObject {
         state.fbNames[groupId] = t
     }
 
+    // MARK: - Nhóm Media
+
+    func feed(_ id: String) -> MediaFeed? { state.feeds.first { $0.id == id } }
+
+    /// Nhóm của một "tab ảo" feed:<id>
+    func feed(forTab tabId: String) -> MediaFeed? {
+        guard Feeds.isFeedTab(tabId) else { return nil }
+        return feed(String(tabId.dropFirst(Feeds.tabPrefix.count)))
+    }
+
+    @discardableResult
+    func addFeed(name: String, kind: FeedKind, accountId: String) -> MediaFeed {
+        let acc = state.accounts.contains(where: { $0.id == accountId }) ? accountId : "default"
+        let f = MediaFeed(name: name, kind: kind, accountId: acc)
+        state.feeds.append(f)
+        return f
+    }
+
+    func updateFeed(_ id: String, _ change: (inout MediaFeed) -> Void) {
+        guard let i = state.feeds.firstIndex(where: { $0.id == id }) else { return }
+        var f = state.feeds[i]
+        change(&f)
+        f.users = Feeds.cleanList(f.users)
+        if f != state.feeds[i] { state.feeds[i] = f }
+    }
+
+    func removeFeed(_ id: String) {
+        state.feeds.removeAll { $0.id == id }
+        if state.settings.media.source == "feed:" + id { state.settings.media.source = "all" }
+    }
+
+    /// Tab thật, hoặc tab ảo của nhóm Dashboard (trang chạy ngầm, không hiện ở màn hình Tab)
+    func sourceTab(_ tabId: String) -> Tab? {
+        if let t = tab(tabId) { return t }
+        guard let f = feed(forTab: tabId), f.kind == .tumblrDashboard else { return nil }
+        var t = Tab(url: Feeds.dashboardUrl, title: f.name, accountId: f.accountId)
+        t.id = tabId
+        return t
+    }
+
+    /// Tài khoản dùng để tải media của một tab (thật hoặc ảo)
+    func accountId(forTab tabId: String) -> String {
+        tab(tabId)?.accountId ?? feed(forTab: tabId)?.accountId ?? "default"
+    }
+
     // MARK: - Tài khoản
 
     func accountName(_ id: String) -> String {
@@ -195,6 +240,7 @@ final class AppStore: ObservableObject {
                 state.workspaces[w].tabs[t].accountId = "default"
             }
         }
+        for f in state.feeds.indices where state.feeds[f].accountId == id { state.feeds[f].accountId = "default" }
         state.accountStores.removeValue(forKey: id)
     }
 

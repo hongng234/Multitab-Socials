@@ -6,24 +6,62 @@ struct MediaScreen: View {
 
     var body: some View {
         NavigationStack {
-            MediaGridView(tabIds: sourceTabIds, title: tr("navMedia"), showSourcePicker: true)
+            MediaGridView(spec: spec, title: title, showSourcePicker: true)
         }
     }
 
-    private var sourceTabIds: [String] {
+    private var title: String {
+        let src = store.state.settings.media.source
+        if src.hasPrefix(Feeds.tabPrefix), let f = store.feed(String(src.dropFirst(Feeds.tabPrefix.count))) { return f.name }
+        return tr("navMedia")
+    }
+
+    private var spec: MediaSpec {
         let src = store.state.settings.media.source
         let all = store.state.workspaces
-        if src.hasPrefix("ws:"), let w = all.first(where: { $0.id == String(src.dropFirst(3)) }) { return w.tabs.map(\.id) }
-        if src.hasPrefix("tab:") { return [String(src.dropFirst(4))] }
-        return all.flatMap { $0.tabs.map(\.id) }
+        let allTabs = all.flatMap { $0.tabs.map(\.id) }
+        if src.hasPrefix("ws:"), let w = all.first(where: { $0.id == String(src.dropFirst(3)) }) { return .tabs(w.tabs.map(\.id)) }
+        if src.hasPrefix("tab:") { return .tabs([String(src.dropFirst(4))]) }
+        if src.hasPrefix(Feeds.tabPrefix), let f = store.feed(String(src.dropFirst(Feeds.tabPrefix.count))) {
+            switch f.kind {
+            case .tumblrDashboard:
+                return MediaSpec(key: src, tabIds: [f.sourceTabId], users: nil, platform: nil,
+                                 scrollTabIds: [f.sourceTabId], apiFeed: nil, sortByDate: true)
+            case .users:
+                // Bài của các user này thấy ở mọi tab, mọi nhóm, cộng bài lấy qua API
+                let feedTabs = store.state.feeds.map(\.sourceTabId)
+                let users = Set(f.users)
+                let apiOn = f.useApi && !store.state.settings.tumblrApiKey.trimmed.isEmpty
+                // Không dùng API: "Tải thêm" cuộn các tab Tumblr mở blog của những user này
+                let blogTabs = all.flatMap(\.tabs).filter { t in
+                    t.platform == .tumblr && Feeds.normalizeBlog(t.url).map { users.contains($0) } == true
+                }.map(\.id)
+                return MediaSpec(key: src + ":" + f.users.joined(separator: ","), tabIds: allTabs + feedTabs, users: users,
+                                 platform: f.platform, scrollTabIds: blogTabs, apiFeed: apiOn ? f : nil, sortByDate: true)
+            }
+        }
+        return .tabs(allTabs)
     }
 }
 
 /// Lưới Media dạng masonry: lọc ảnh/video/gif, ẩn repost, ẩn đã tải, tìm theo caption/user, chọn nhiều rồi tải
 struct MediaGridView: View {
-    let tabIds: [String]
+    let spec: MediaSpec
     let title: String
     var showSourcePicker = false
+
+    init(spec: MediaSpec, title: String, showSourcePicker: Bool = false) {
+        self.spec = spec
+        self.title = title
+        self.showSourcePicker = showSourcePicker
+    }
+
+    init(tabIds: [String], title: String, showSourcePicker: Bool = false) {
+        self.init(spec: .tabs(tabIds), title: title, showSourcePicker: showSourcePicker)
+    }
+
+    /// Có cách nào để tải thêm không
+    private var canLoadMore: Bool { spec.apiFeed != nil || !spec.scrollTabIds.isEmpty }
 
     @EnvironmentObject private var store: AppStore
     @EnvironmentObject private var posts: PostStore
@@ -33,6 +71,7 @@ struct MediaGridView: View {
 
     @State private var search = ""
     @State private var footerVisible = false
+    @State private var showFeeds = false
     @State private var selecting = false
     @State private var selected = Set<String>()
     @State private var lightbox: LightboxRoute?
@@ -43,7 +82,7 @@ struct MediaGridView: View {
     private var items: [MediaItem] {
         _ = posts.version
         _ = history.version
-        var list = posts.mediaItems(tabIds: tabIds)
+        var list = posts.mediaItems(tabIds: spec.tabIds, users: spec.users, platform: spec.platform, byDate: spec.sortByDate)
         let f = filters
         if f.type != "all" { list = list.filter { $0.media.type.rawValue == f.type } }
         if f.hideReposts { list = list.filter { !$0.post.repost } }
@@ -63,7 +102,10 @@ struct MediaGridView: View {
                 VStack(spacing: 10) {
                     Image(systemName: "photo.on.rectangle").font(.system(size: 44)).foregroundStyle(.secondary)
                     Text(tr("mediaEmpty")).multilineTextAlignment(.center).foregroundStyle(.secondary)
-                    if !tabIds.isEmpty {
+                    if let p = more.problem, more.reachedEnd(spec) {
+                        Text(p).font(.footnote).foregroundStyle(.orange).multilineTextAlignment(.center)
+                    }
+                    if canLoadMore {
                         loadMoreButton.buttonStyle(.bordered).padding(.top, 6)
                     }
                 }
@@ -86,8 +128,19 @@ struct MediaGridView: View {
             }
         }
         .refreshable {
-            more.resetEnd()
-            await runLoadMore(manual: true)
+            if spec.apiFeed != nil {
+                let r = await more.refresh(spec)
+                if let p = r.problem { show(p) }
+            } else {
+                more.resetEnd()
+                await runLoadMore(manual: true)
+            }
+        }
+        .task(id: spec.key) {
+            // Mở một nhóm chưa có bài: tự lấy lượt đầu
+            if Feeds.isFeedTab(spec.key), items.isEmpty, canLoadMore, !more.loading {
+                await runLoadMore(manual: false)
+            }
         }
         .searchable(text: $search, prompt: tr("mediaSearch"))
         .navigationTitle(title)
@@ -105,7 +158,7 @@ struct MediaGridView: View {
                         Image(systemName: "arrow.down.to.line.circle")
                     }
                     .accessibilityLabel(tr("loadMore"))
-                    .disabled(tabIds.isEmpty)
+                    .disabled(!canLoadMore)
                 }
             }
             ToolbarItem(placement: .topBarTrailing) {
@@ -141,6 +194,9 @@ struct MediaGridView: View {
                     .padding(.top, 8)
             }
         }
+        .sheet(isPresented: $showFeeds) {
+            NavigationStack { FeedsScreen() }
+        }
         .fullScreenCover(item: $lightbox) { r in
             LightboxView(items: r.items, index: r.index)
         }
@@ -167,8 +223,12 @@ struct MediaGridView: View {
                     ProgressView()
                     Text(tr("loadingMore")).foregroundStyle(.secondary)
                 }
-            } else if more.reachedEnd(tabIds) {
-                Text(tr("noMore")).foregroundStyle(.secondary)
+            } else if more.reachedEnd(spec) {
+                if let p = more.problem {
+                    Text(p).font(.footnote).foregroundStyle(.orange).multilineTextAlignment(.center)
+                } else {
+                    Text(tr("noMore")).foregroundStyle(.secondary)
+                }
                 Button(tr("retry")) {
                     more.resetEnd()
                     Task { await runLoadMore(manual: true) }
@@ -191,7 +251,7 @@ struct MediaGridView: View {
 
     /// Tự tải thêm khi cuối lưới đang hiện (không khi đang tìm, hoặc đã hết bài)
     private func autoLoad() {
-        guard footerVisible, !more.loading, search.trimmed.isEmpty, !tabIds.isEmpty, !more.reachedEnd(tabIds) else { return }
+        guard footerVisible, !more.loading, search.trimmed.isEmpty, canLoadMore, !more.reachedEnd(spec) else { return }
         Task {
             await runLoadMore(manual: false)
             // Lượt này không có gì mới mà cuối lưới vẫn đang hiện: thử tiếp (tối đa 3 lượt rỗng)
@@ -201,10 +261,12 @@ struct MediaGridView: View {
     }
 
     private func runLoadMore(manual: Bool) async {
-        let r = await more.loadMore(tabIds: tabIds)
+        let r = await more.loadMore(spec)
         guard manual else { return }
-        if r.tabs == 0 {
-            show(tr("moreNoTabs"))
+        if let p = r.problem {
+            show(p)
+        } else if r.tabs == 0 {
+            show(spec.apiFeed != nil ? tr("noMore") : tr("moreNoTabs"))
         } else if r.added > 0 {
             show(tr("moreAdded", ["n": r.added]))
         } else {
@@ -227,7 +289,7 @@ struct MediaGridView: View {
             show(tr("bulkResult", ["n": r.queued, "s": r.skipped]))
         } label: { Label(tr("download"), systemImage: "arrow.down.circle") }
         Button {
-            let acc = store.tab(item.tabId)?.accountId ?? "default"
+            let acc = store.accountId(forTab: item.tabId)
             let r = downloader.enqueue(post: item.post, accountId: acc)
             show(tr("bulkResult", ["n": r.queued, "s": r.skipped]))
         } label: { Label(tr("downloadPost", ["n": item.post.media.count]), systemImage: "square.stack") }
@@ -236,7 +298,7 @@ struct MediaGridView: View {
         } label: { Label(tr("onlyUser", ["user": item.post.user]), systemImage: "person") }
         if !item.post.postUrl.isEmpty {
             Button {
-                let acc = store.tab(item.tabId)?.accountId ?? "default"
+                let acc = store.accountId(forTab: item.tabId)
                 _ = store.addTab(quick: item.post.postUrl, accountId: acc)
                 show(tr("openedInNewTab"))
             } label: { Label(tr("openPostTab"), systemImage: "plus.square.on.square") }
@@ -249,6 +311,9 @@ struct MediaGridView: View {
             if showSourcePicker {
                 Picker(tr("mediaSource"), selection: $store.state.settings.media.source) {
                     Text(tr("allTabs")).tag("all")
+                    ForEach(store.state.feeds) { f in
+                        Text("◆ " + f.name).tag(Feeds.tabPrefix + f.id)
+                    }
                     ForEach(store.state.workspaces) { w in
                         Text("▣ " + w.name).tag("ws:" + w.id)
                     }
@@ -259,6 +324,11 @@ struct MediaGridView: View {
                     }
                 }
                 .pickerStyle(.menu)
+                Button {
+                    showFeeds = true
+                } label: {
+                    Label(tr("feeds"), systemImage: "square.stack.3d.up")
+                }
             }
             Picker(tr("mediaType"), selection: $store.state.settings.media.type) {
                 Text(tr("typeAll")).tag("all")
@@ -335,7 +405,7 @@ struct MediaCell: View {
     @EnvironmentObject private var history: DownloadHistory
 
     var body: some View {
-        let acc = store.tab(item.tabId)?.accountId ?? "default"
+        let acc = store.accountId(forTab: item.tabId)
         Color.clear
             .aspectRatio(1 / item.media.aspect, contentMode: .fit)
             .overlay {

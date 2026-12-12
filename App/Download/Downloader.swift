@@ -104,7 +104,7 @@ final class Downloader: ObservableObject {
         var q = 0
         var s = 0
         for it in items {
-            let acc = model.store.tab(it.tabId)?.accountId ?? "default"
+            let acc = model.store.accountId(forTab: it.tabId)
             let r = enqueue(post: it.post, accountId: acc, onlyIndex: it.index)
             q += r.queued
             s += r.skipped

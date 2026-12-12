@@ -11,6 +11,7 @@ final class AppModel: ObservableObject {
     private(set) var pool: WebPool!
     private(set) var downloader: Downloader!
     private(set) var more: MoreLoader!
+    private(set) var tumblr: TumblrFeedFetcher!
 
     init() {
         store = AppStore()
@@ -20,6 +21,7 @@ final class AppModel: ObservableObject {
         pool = WebPool(model: self)
         downloader = Downloader(model: self)
         more = MoreLoader(model: self)
+        tumblr = TumblrFeedFetcher(model: self)
         // Khởi động bộ đọc sớm (nạp extract.js)
         DispatchQueue.global(qos: .utility).async { _ = JSEngine.shared }
         NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main) { [weak self] _ in
@@ -37,6 +39,15 @@ final class AppModel: ObservableObject {
         store.removeTab(tabId)
     }
 
+    /// Xóa Nhóm Media: đóng trang chạy ngầm, bỏ post đã lấy
+    func deleteFeed(_ id: String) {
+        let tabId = Feeds.tabPrefix + id
+        pool.close(tabId)
+        posts.forgetTab(tabId)
+        tumblr.forget(feedId: id)
+        store.removeFeed(id)
+    }
+
     func deleteWorkspace(_ wsId: String) {
         guard let i = store.workspaceIndex(wsId) else { return }
         for t in store.state.workspaces[i].tabs {
@@ -51,6 +62,7 @@ final class AppModel: ObservableObject {
         for w in store.state.workspaces {
             for t in w.tabs where t.accountId == id { pool.close(t.id) }
         }
+        for f in store.state.feeds where f.accountId == id { pool.close(f.sourceTabId) }
         Task {
             await accounts.removeData(for: id)
             store.removeAccount(id)

@@ -25,30 +25,50 @@ final class MoreLoader: ObservableObject {
     }
 
     /// Đã hết bài mới cho nguồn này (không tự tải nữa, chờ bấm "Thử lại")
-    func reachedEnd(_ tabIds: [String]) -> Bool {
-        key(tabIds) == sourceKey && emptyRounds >= MoreLoader.maxEmptyRounds
+    func reachedEnd(_ spec: MediaSpec) -> Bool {
+        spec.key == sourceKey && emptyRounds >= MoreLoader.maxEmptyRounds
     }
+
+    /// Lỗi lần tải gần nhất cần báo (Tumblr API: thiếu key, key sai, bị giới hạn)
+    @Published private(set) var problem: String?
 
     func resetEnd() { emptyRounds = 0 }
 
     struct Result {
         var added: Int
         var tabs: Int
+        var problem: String? = nil
     }
 
     /// Cuộn các tab nguồn một lượt. Trả về số media mới và số tab đã cuộn.
     @discardableResult
-    func loadMore(tabIds: [String]) async -> Result {
-        if key(tabIds) != sourceKey {
-            sourceKey = key(tabIds)
+    func loadMore(_ spec: MediaSpec) async -> Result {
+        if spec.key != sourceKey {
+            sourceKey = spec.key
             emptyRounds = 0
+            problem = nil
         }
         guard !loading else { return Result(added: 0, tabs: 0) }
         loading = true
         defer { loading = false }
+        let before = count(spec)
+
+        // Nhóm user + Tumblr API: lấy trang kế của các blog, không cuộn trang web nào
+        if let feed = spec.apiFeed {
+            let r = await model.tumblr.loadRound(feed)
+            problem = r.problem
+            let added = max(0, count(spec) - before)
+            if r.finished || r.problem != nil {
+                emptyRounds = MoreLoader.maxEmptyRounds
+            } else {
+                emptyRounds = added > 0 || r.requests > 0 ? 0 : emptyRounds + 1
+            }
+            return Result(added: added, tabs: r.requests, problem: r.problem)
+        }
+        problem = nil
+        let tabIds = spec.scrollTabIds
 
         let pool = model.pool!
-        let before = model.posts.mediaItems(tabIds: tabIds).count
         var jobs: [(WebTab, Int)] = []
         var parked: [WebTab] = []
 
@@ -68,7 +88,7 @@ final class MoreLoader: ObservableObject {
             .sorted { (lastWoken[$0] ?? .distantPast) < (lastWoken[$1] ?? .distantPast) }
         var woken: [WebTab] = []
         for id in sleeping where budget > 0 {
-            guard let tab = model.store.tab(id) else { continue }
+            guard let tab = model.store.sourceTab(id) else { continue }
             // Mỗi tài khoản chỉ 1 trang Telegram Web chạy cùng lúc
             let isTgWeb = tab.startUrl.hasPrefix("https://web.telegram.org/")
             if isTgWeb, pool.telegramWeb(accountId: tab.accountId) != nil { continue }
@@ -114,7 +134,7 @@ final class MoreLoader: ObservableObject {
         for w in parked { pool.unpark(w) }
         pool.evictIfNeeded(keep: model.focusedTabId ?? "")
 
-        let added = max(0, model.posts.mediaItems(tabIds: tabIds).count - before)
+        let added = max(0, count(spec) - before)
         emptyRounds = added > 0 ? 0 : emptyRounds + 1
         let n = jobs.count + woken.count
         if added == 0 {
@@ -123,5 +143,14 @@ final class MoreLoader: ObservableObject {
         return Result(added: added, tabs: n)
     }
 
-    private func key(_ ids: [String]) -> String { ids.joined(separator: ",") }
+    func count(_ spec: MediaSpec) -> Int {
+        model.posts.mediaItems(tabIds: spec.tabIds, users: spec.users, platform: spec.platform).count
+    }
+
+    /// Kéo xuống để làm mới: nhóm dùng API thì lấy lại từ bài mới nhất
+    func refresh(_ spec: MediaSpec) async -> Result {
+        if let feed = spec.apiFeed { model.tumblr.reset(feedId: feed.id) }
+        resetEnd()
+        return await loadMore(spec)
+    }
 }

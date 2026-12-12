@@ -95,16 +95,30 @@ final class PostStore: ObservableObject {
     }
 
     /// Các media của những tab cho trước, mới thấy trước
-    func mediaItems(tabIds: [String]) -> [MediaItem] {
+    /// users: chỉ bài của những user này (chữ thường) trên nền tảng `platform`. byDate: xếp theo ngày đăng.
+    func mediaItems(tabIds: [String], users: Set<String>? = nil, platform: String? = nil, byDate: Bool = false) -> [MediaItem] {
         var out: [MediaItem] = []
         var seen = Set<String>()
         var list: [(Post, Int, String)] = []
+        var seenPost = Set<String>()
         for t in tabIds {
             for (k, s) in byTab[t] ?? [:] {
-                if let p = posts[k] { list.append((p, s, t)) }
+                guard let p = posts[k] else { continue }
+                if let users {
+                    if let platform, p.platform != platform { continue }
+                    if !users.contains(p.user.lowercased()) { continue }
+                    // Cùng bài thấy ở nhiều tab: chỉ lấy một lần
+                    if seenPost.contains(k) { continue }
+                    seenPost.insert(k)
+                }
+                list.append((p, s, t))
             }
         }
-        list.sort { $0.1 > $1.1 }
+        if byDate {
+            list.sort { $0.0.date != $1.0.date ? $0.0.date > $1.0.date : $0.1 > $1.1 }
+        } else {
+            list.sort { $0.1 > $1.1 }
+        }
         for (p, s, t) in list {
             for (i, m) in p.media.enumerated() {
                 let id = "\(p.platform):\(m.id)"
