@@ -90,6 +90,7 @@ struct SettingsScreen: View {
                     LabeledContent(tr("build"), value: AppInfo.current.build)
                     LabeledContent(tr("buildDate"), value: AppInfo.current.buildDate)
                     NavigationLink(tr("howTo")) { HowToScreen() }
+                    NavigationLink(tr("errLog")) { ErrorLogScreen() }
                 }
             }
             .navigationTitle(tr("navSettings"))
@@ -375,5 +376,67 @@ struct HowToScreen: View {
         }
         .navigationTitle(tr("howTo"))
         .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// Nhật ký lỗi: xem, sao chép, chia sẻ, xóa
+struct ErrorLogScreen: View {
+    @State private var text = ""
+    @State private var empty = true
+    @State private var copied = false
+    @State private var confirmClear = false
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                Text(tr("errLogFoot"))
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                if empty {
+                    Text(tr("errLogEmpty"))
+                        .foregroundStyle(.secondary)
+                        .padding(.top, 24)
+                        .frame(maxWidth: .infinity)
+                }
+                Text(text)
+                    .font(.system(.caption2, design: .monospaced))
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding()
+        }
+        .navigationTitle(tr("errLog"))
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItemGroup(placement: .bottomBar) {
+                Button {
+                    UIPasteboard.general.string = text
+                    copied = true
+                } label: {
+                    Label(copied ? tr("copied") : tr("copy"), systemImage: copied ? "checkmark" : "doc.on.doc")
+                }
+                Spacer()
+                ShareLink(item: text) { Label(tr("share"), systemImage: "square.and.arrow.up") }
+                Spacer()
+                Button(role: .destructive) { confirmClear = true } label: {
+                    Label(tr("errLogClear"), systemImage: "trash")
+                }
+                .disabled(empty)
+            }
+        }
+        .confirmationDialog(tr("errLogClearAsk"), isPresented: $confirmClear, titleVisibility: .visible) {
+            Button(tr("errLogClear"), role: .destructive) {
+                Log.clear()
+                reload()
+            }
+            Button(tr("cancel"), role: .cancel) {}
+        }
+        .onAppear(perform: reload)
+    }
+
+    private func reload() {
+        empty = Log.isEmpty
+        text = Log.text()
+        copied = false
     }
 }

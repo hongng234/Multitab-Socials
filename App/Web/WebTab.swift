@@ -348,8 +348,26 @@ final class WebTab: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelega
         scanScripts()
     }
 
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        logNavError(error)
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        logNavError(error)
+    }
+
+    private func logNavError(_ error: Error) {
+        let ns = error as NSError
+        // -999: bị hủy vì mở trang khác; WebKit 102: chặn chuyển trang (tg:// ...) — không phải lỗi
+        if ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled { return }
+        if ns.domain == "WebKitErrorDomain" && ns.code == 102 { return }
+        let url = (ns.userInfo[NSURLErrorFailingURLStringErrorKey] as? String) ?? currentUrl
+        Log.add("web", "load failed \(url)", error: error)
+    }
+
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         // iOS tắt trang vì thiếu bộ nhớ: tải lại
+        Log.add("web", "page process killed (memory?), reloading \(currentUrl)")
         crashed = true
         reload()
     }

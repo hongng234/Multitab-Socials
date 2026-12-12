@@ -146,3 +146,35 @@ final class JSEngineTests: XCTestCase {
         XCTAssertEqual(posts.first?.media.first?.url, "https://pbs.twimg.com/media/Ab?format=jpg&name=orig")
     }
 }
+
+final class LogTests: XCTestCase {
+    func testRedactHidesKeysInUrls() {
+        let s = Log.redact("GET https://api.tumblr.com/v2/blog/a/posts?id=1&api_key=SECRET123&npf=true and x?token=abc")
+        XCTAssertFalse(s.contains("SECRET123"))
+        XCTAssertFalse(s.contains("abc"))
+        XCTAssertTrue(s.contains("api_key=***&npf=true"))
+        XCTAssertTrue(s.contains("id=1"))
+    }
+
+    func testRedactHidesCookieHeader() {
+        let s = Log.redact("Cookie: sessionid=xyz; csrftoken=q")
+        XCTAssertEqual(s, "Cookie: ***")
+    }
+
+    func testAppendKeepsFileSmall() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("mt-log-\(UUID().uuidString).log")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let line = String(repeating: "x", count: 999) + "\n"
+        for _ in 0..<(Log.maxBytes / 1000 + 20) { Log.append(line, to: url) }
+        let size = try FileManager.default.attributesOfItem(atPath: url.path)[.size] as! NSNumber
+        XCTAssertLessThanOrEqual(size.intValue, Log.maxBytes)
+        let text = try String(contentsOf: url, encoding: .utf8)
+        XCTAssertTrue(text.hasPrefix("x"))
+        XCTAssertTrue(text.hasSuffix("\n"))
+    }
+
+    func testHeaderHasVersion() {
+        XCTAssertTrue(Log.header().hasPrefix("Multitab "))
+        XCTAssertTrue(Log.header().contains("iOS "))
+    }
+}

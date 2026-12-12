@@ -158,12 +158,15 @@ final class Downloader: ObservableObject {
         } catch {
             active.removeValue(forKey: job.key)
             var j = job
+            let where_ = "\(job.post.platform) \(job.post.postUrl) #\(job.index + 1) (\(job.media.type.rawValue))"
             if j.tries < 2 {
+                Log.add("download", "retry \(j.tries + 1)/3 \(where_)", error: error)
                 j.tries += 1
                 j.bytes = 0
                 queue.append(j)
             } else {
                 j.error = error.localizedDescription
+                Log.add("download", "FAILED \(where_) url=\(job.media.url ?? "")", error: error)
                 lastError = "\(job.post.postUrl): \(j.error ?? "")"
                 failed.removeAll { $0.key == j.key }
                 failed.append(j)
@@ -199,7 +202,7 @@ final class Downloader: ObservableObject {
             temp = r.0
             mime = r.1
             usedUrl = post.postUrl
-        } else if let v = media.dashV, let a = media.dashA, let t = try? await dashFetch(job: job, v: v, a: a) {
+        } else if let v = media.dashV, let a = media.dashA, let t = await dashFetchLogged(job: job, v: v, a: a) {
             temp = t
             mime = "video/mp4"
             usedUrl = v
@@ -237,6 +240,7 @@ final class Downloader: ObservableObject {
                 places.append("photos:" + id)
             } catch {
                 firstError = error
+                Log.add("photos", "save to Photos failed, using Files: \(post.postUrl) .\(ext)", error: error)
             }
         }
         if wantFiles || places.isEmpty {
@@ -246,6 +250,16 @@ final class Downloader: ObservableObject {
         }
         if places.isEmpty, let firstError { throw firstError }
         model.history.add(HistoryEntry(key: job.key, platform: post.platform, user: post.user, postId: post.postId, postUrl: post.postUrl, type: media.type.rawValue, url: usedUrl, file: places.joined(separator: "|"), size: size, ts: nowMs()))
+    }
+
+    /// DASH (video + tiếng riêng) lỗi thì ghi log rồi thử cách thường
+    private func dashFetchLogged(job: DownloadJob, v: String, a: String) async -> URL? {
+        do {
+            return try await dashFetch(job: job, v: v, a: a)
+        } catch {
+            Log.add("download", "dash merge failed, fallback: \(job.post.postUrl)", error: error)
+            return nil
+        }
     }
 
     /// Tải về file tạm, có tiến độ. Trả về (file, kiểu nội dung)
@@ -387,10 +401,16 @@ final class Downloader: ObservableObject {
     }
 
     func downloadFromPage(_ req: PageDownloadRequest, from tab: WebTab) async -> PageResult {
-        guard !req.platform.isEmpty, !req.postId.isEmpty else { return PageResult(ok: false, label: "✕", message: L10n.t("dlNotFound")) }
+        guard !req.platform.isEmpty, !req.postId.isEmpty else {
+            Log.add("page-dl", "button without post id: platform=\(req.platform) page=\(req.pageUrl)")
+            return PageResult(ok: false, label: "✕", message: L10n.t("dlNotFound"))
+        }
         var post = await resolvePost(req, tab: tab)
         if post == nil { post = postFromDom(req) }
-        guard let post, !post.media.isEmpty else { return PageResult(ok: false, label: "✕", message: L10n.t("dlNotFound")) }
+        guard let post, !post.media.isEmpty else {
+            Log.add("page-dl", "post not found: \(req.platform) id=\(req.postId) user=\(req.user) dom=\(req.dom.count) page=\(req.pageUrl)")
+            return PageResult(ok: false, label: "✕", message: L10n.t("dlNotFound"))
+        }
         model.posts.put(post)
         let r = enqueue(post: post, accountId: tab.accountId)
         if r.queued > 0 {

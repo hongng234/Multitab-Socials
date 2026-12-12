@@ -46,7 +46,7 @@ final class AppStore: ObservableObject {
             let data = try enc.encode(state)
             try data.write(to: fileURL, options: .atomic)
         } catch {
-            NSLog("Multitab: save failed \(error)")
+            Log.add("store", "save state.json failed", error: error)
         }
     }
 

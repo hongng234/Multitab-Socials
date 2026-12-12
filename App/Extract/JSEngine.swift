@@ -33,14 +33,21 @@ final class JSEngine: @unchecked Sendable {
     private func setup(bundle: Bundle) {
         guard let src = JSEngine.bundleSource(bundle: bundle) else {
             loadError = "missing js"
+            Log.add("js", "JS files missing from app bundle")
             return
         }
         let c = JSContext()!
         var err: String?
         c.exceptionHandler = { _, ex in err = ex?.toString() }
         c.evaluateScript(src)
-        if let err { loadError = err }
-        c.exceptionHandler = { _, ex in NSLog("Multitab JS: \(ex?.toString() ?? "")") }
+        if let err {
+            loadError = err
+            Log.add("js", "extract.js load error: \(err)")
+        }
+        c.exceptionHandler = { _, ex in
+            let line = ex?.objectForKeyedSubscript("line")?.toString() ?? "?"
+            Log.add("js", "\(ex?.toString() ?? "") (line \(line))")
+        }
         ctx = c
     }
 

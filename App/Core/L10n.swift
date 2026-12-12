@@ -17,6 +17,9 @@ enum L10n {
         // Chung
         "ok": "OK", "cancel": "Hủy", "close": "Đóng", "done": "Xong", "delete": "Xóa", "rename": "Đổi tên",
         "clear": "Xóa hết", "none": "Không", "open": "Mở", "share": "Chia sẻ", "copyLink": "Chép link", "copied": "Đã chép",
+        "copy": "Sao chép", "errLog": "Nhật ký lỗi", "errLogClear": "Xóa nhật ký", "errLogClearAsk": "Xóa toàn bộ nhật ký lỗi?",
+        "errLogEmpty": "Chưa có lỗi nào.",
+        "errLogFoot": "Lỗi khi tải, đọc trang, lưu ảnh được ghi ở đây. Gặp lỗi thì bấm Sao chép rồi gửi cho người sửa app. Không có mật khẩu hay cookie; khóa trong link đã được che.",
         "stop": "Dừng", "pause": "Tạm dừng", "resume": "Tiếp tục", "select": "Chọn", "selectAll": "Chọn hết",
         "download": "Tải", "preview": "Xem trước", "space": "Dấu cách",
         // Tab
@@ -124,6 +127,9 @@ enum L10n {
         "navTabs": "Tabs", "navMedia": "Media", "navDownloads": "Downloads", "navSettings": "Settings",
         "ok": "OK", "cancel": "Cancel", "close": "Close", "done": "Done", "delete": "Delete", "rename": "Rename",
         "clear": "Clear", "none": "None", "open": "Open", "share": "Share", "copyLink": "Copy link", "copied": "Copied",
+        "copy": "Copy", "errLog": "Error log", "errLogClear": "Clear log", "errLogClearAsk": "Clear the whole error log?",
+        "errLogEmpty": "No errors yet.",
+        "errLogFoot": "Errors from downloading, reading pages and saving photos are recorded here. When something goes wrong, tap Copy and send it to whoever fixes the app. No passwords or cookies; keys in links are hidden.",
         "stop": "Stop", "pause": "Pause", "resume": "Resume", "select": "Select", "selectAll": "Select all",
         "download": "Download", "preview": "Preview", "space": "Space",
         "quickPlaceholder": "x:user, ig:user, bsky:user, t nasa, link…",
