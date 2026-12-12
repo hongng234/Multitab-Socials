@@ -6,3 +6,7 @@ screenshots/
 .DS_Store
 xcuserdata/
 logs/
+
+# Internal notes and plans stay local (only README.md is public)
+*.md
+!README.md
