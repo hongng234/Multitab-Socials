@@ -346,6 +346,17 @@ struct Media: Codable, Hashable, Identifiable {
     var gridImage: String? { thumb ?? (type == .photo ? (view ?? url) : nil) }
     /// Ảnh lớn để xem trong lightbox
     var bigImage: String? { type == .photo ? (view ?? url ?? thumb) : thumb }
+
+    /// GIF là file ảnh động thật (Tumblr: .gif / .gifv = WebP động), không phải video MP4 như GIF của X
+    var isAnimatedImage: Bool {
+        guard type == .gif else { return false }
+        if ["gif", "webp", "gifv", "png", "apng"].contains(ext.lowercased()) { return true }
+        let u = (view ?? url ?? "").lowercased()
+        return u.contains(".gif") || u.contains(".webp")
+    }
+
+    /// Ảnh động để xem: ưu tiên bản .gifv (WebP, nhẹ hơn), không có thì file gốc
+    var animatedImageUrl: String? { view ?? url ?? thumb }
 }
 
 struct Post: Codable, Hashable, Identifiable {

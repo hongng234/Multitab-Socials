@@ -63,6 +63,8 @@ struct LightboxView: View {
         let platform = PlatformID(rawValue: it.post.platform)
         if it.media.type == .photo {
             ZoomableRemoteImage(url: it.media.bigImage, platform: platform, accountId: acc, zoomed: $zoomed)
+        } else if it.media.isAnimatedImage {
+            AnimatedRemoteImage(media: it.media, platform: platform, accountId: acc)
         } else {
             VideoPage(item: it, accountId: acc)
         }

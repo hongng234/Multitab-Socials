@@ -77,6 +77,142 @@ actor ImageLoader {
     }
 }
 
+// MARK: - Ảnh động (GIF, WebP động)
+
+enum AnimatedDecoder {
+    /// Bộ nhớ tối đa cho các khung hình của một ảnh động
+    static let budgetBytes = 150.0 * 1024 * 1024
+    static let maxFrames = 300
+
+    /// Giải từng khung (thu nhỏ để vừa bộ nhớ), ghép thành UIImage động. Ảnh một khung → ảnh tĩnh.
+    static func decode(_ data: Data, maxPixel: CGFloat) -> UIImage? {
+        guard let src = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary) else { return nil }
+        let count = CGImageSourceGetCount(src)
+        if count <= 1 { return ImageLoader.decode(data, maxPixel: maxPixel) }
+
+        // Cỡ gốc → tỉ lệ thu nhỏ để (số khung × cỡ khung) không quá budgetBytes
+        let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any]
+        let w = (props?[kCGImagePropertyPixelWidth] as? NSNumber)?.doubleValue ?? 500
+        let h = (props?[kCGImagePropertyPixelHeight] as? NSNumber)?.doubleValue ?? 500
+        let step = max(1, Int((Double(count) / Double(maxFrames)).rounded(.up)))
+        let kept = Double((count + step - 1) / step)
+        let pixelsPerFrame = budgetBytes / kept / 4
+        let maxDim = max(w, h, 1)
+        var scale = min(1.0, Double(maxPixel) / maxDim)
+        scale = min(scale, (pixelsPerFrame / max(w * h, 1)).squareRoot())
+        let opts: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: max(64.0, (maxDim * scale).rounded()),
+        ]
+
+        var frames: [UIImage] = []
+        var total = 0.0
+        var i = 0
+        while i < count {
+            if let cg = CGImageSourceCreateThumbnailAtIndex(src, i, opts as CFDictionary) {
+                frames.append(UIImage(cgImage: cg))
+                var d = 0.0
+                for j in i..<min(i + step, count) { d += frameDelay(src, j) }
+                total += d
+            }
+            i += step
+        }
+        guard !frames.isEmpty else { return nil }
+        if frames.count == 1 { return frames[0] }
+        return UIImage.animatedImage(with: frames, duration: total)
+    }
+
+    private static func frameDelay(_ src: CGImageSource, _ i: Int) -> Double {
+        let props = CGImageSourceCopyPropertiesAtIndex(src, i, nil) as? [CFString: Any]
+        var d = 0.0
+        if let g = props?[kCGImagePropertyGIFDictionary] as? [CFString: Any] {
+            d = (g[kCGImagePropertyGIFUnclampedDelayTime] as? NSNumber)?.doubleValue ?? 0
+            if d <= 0 { d = (g[kCGImagePropertyGIFDelayTime] as? NSNumber)?.doubleValue ?? 0 }
+        } else if let wp = props?[kCGImagePropertyWebPDictionary] as? [CFString: Any] {
+            d = (wp[kCGImagePropertyWebPUnclampedDelayTime] as? NSNumber)?.doubleValue ?? 0
+            if d <= 0 { d = (wp[kCGImagePropertyWebPDelayTime] as? NSNumber)?.doubleValue ?? 0 }
+        }
+        // Giống trình duyệt: khung quá ngắn coi như 0,1 giây
+        return d < 0.02 ? 0.1 : d
+    }
+}
+
+/// UIImageView để chạy ảnh động (Image của SwiftUI không chạy được UIImage động)
+struct AnimatedImageView: UIViewRepresentable {
+    let image: UIImage
+
+    func makeUIView(context: Context) -> UIImageView {
+        let v = UIImageView()
+        v.contentMode = .scaleAspectFit
+        v.clipsToBounds = true
+        v.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        v.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
+        v.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        v.setContentHuggingPriority(.defaultLow, for: .vertical)
+        return v
+    }
+
+    func updateUIView(_ v: UIImageView, context: Context) {
+        if v.image !== image {
+            v.image = image
+            v.startAnimating()
+        }
+    }
+}
+
+/// Xem ảnh động từ mạng (cookie của tài khoản). Trong lúc tải hiện ảnh tĩnh của ô lưới.
+struct AnimatedRemoteImage: View {
+    let media: Media
+    let platform: PlatformID?
+    let accountId: String
+
+    @EnvironmentObject private var model: AppModel
+    @State private var image: UIImage?
+    @State private var failed = false
+
+    var body: some View {
+        ZStack {
+            if let image {
+                AnimatedImageView(image: image)
+            } else {
+                RemoteImage(url: media.thumb ?? media.url, platform: platform, accountId: accountId, maxPixel: 1200, contentMode: .fit)
+                if failed {
+                    Image(systemName: "exclamationmark.triangle").foregroundStyle(.secondary)
+                } else {
+                    ProgressView().tint(.white)
+                }
+            }
+        }
+        .task(id: media.id) { await load() }
+    }
+
+    private func load() async {
+        image = nil
+        failed = false
+        guard let s = media.animatedImageUrl, let url = URL(string: s) else {
+            failed = true
+            return
+        }
+        let cookies = await model.accounts.cookies(for: accountId)
+        let req = Net.request(url, cookies: cookies, platform: platform)
+        let maxPixel = max(UIScreen.main.bounds.width, UIScreen.main.bounds.height) * UIScreen.main.scale
+        do {
+            let data = try await Net.data(req).0
+            let img = await Task.detached(priority: .userInitiated) { AnimatedDecoder.decode(data, maxPixel: maxPixel) }.value
+            if Task.isCancelled { return }
+            image = img
+            failed = img == nil
+            if img == nil { Log.add("gif", "cannot decode animated image \(s) (\(data.count) bytes)") }
+        } catch {
+            if Task.isCancelled { return }
+            failed = true
+            Log.add("gif", "load failed \(s)", error: error)
+        }
+    }
+}
+
 /// Ảnh từ mạng (dùng cookie của tài khoản)
 struct RemoteImage: View {
     let url: String?
