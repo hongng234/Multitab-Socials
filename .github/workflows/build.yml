@@ -1,0 +1,134 @@
+name: Build iOS
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Chọn Xcode bản ổn định mới nhất
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      - name: Cài XcodeGen và tạo project
+        run: |
+          brew install xcodegen
+          xcodegen generate
+
+      - name: Thông tin phiên bản
+        id: ver
+        run: |
+          VER=$(grep -E '^\s*MARKETING_VERSION:' project.yml | head -1 | sed -E 's/.*"([^"]+)".*/\1/')
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          echo "build=${{ github.run_number }}" >> "$GITHUB_OUTPUT"
+          echo "date=$(TZ=Asia/Ho_Chi_Minh date '+%Y-%m-%d %H:%M')" >> "$GITHUB_OUTPUT"
+
+      - name: Chọn máy ảo iPhone
+        id: sim
+        run: |
+          UDID=$(xcrun simctl list devices available -j \
+            | jq -r '[.devices | to_entries[] | select(.key | test("iOS")) | .value[] | select(.name | startswith("iPhone"))][0].udid')
+          echo "Simulator: $UDID"
+          echo "udid=$UDID" >> "$GITHUB_OUTPUT"
+
+      # Lỗi test không chặn việc build .ipa (vẫn hiện đỏ ở bước này để biết)
+      - name: Chạy unit test
+        continue-on-error: true
+        run: |
+          mkdir -p logs
+          if ! xcodebuild test \
+            -project Multitab.xcodeproj -scheme Multitab \
+            -destination "id=${{ steps.sim.outputs.udid }}" \
+            -derivedDataPath build/test \
+            CODE_SIGNING_ALLOWED=NO > logs/test.log 2>&1; then
+            grep -E "error:|failed|FAILED|XCTAssert" logs/test.log | head -200
+            tail -40 logs/test.log
+            exit 1
+          fi
+          grep -E "Executed|passed|failed" logs/test.log | tail -20
+
+      - name: Chụp màn hình trên máy ảo
+        continue-on-error: true
+        run: |
+          UDID=${{ steps.sim.outputs.udid }}
+          mkdir -p logs
+          if ! xcodebuild build \
+            -project Multitab.xcodeproj -scheme Multitab \
+            -destination "id=$UDID" -derivedDataPath build/sim \
+            CODE_SIGNING_ALLOWED=NO \
+            CURRENT_PROJECT_VERSION=${{ steps.ver.outputs.build }} \
+            MT_BUILD_DATE="${{ steps.ver.outputs.date }}" > logs/sim.log 2>&1; then
+            grep -E "error:" -A3 logs/sim.log | head -200
+            exit 1
+          fi
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b
+          xcrun simctl install "$UDID" build/sim/Build/Products/Debug-iphonesimulator/Multitab.app
+          xcrun simctl launch "$UDID" com.multitab.ios
+          sleep 5
+          mkdir -p screenshots
+          xcrun simctl io "$UDID" screenshot screenshots/home.png
+
+      - name: Build bản iPhone (không ký)
+        run: |
+          mkdir -p logs
+          if ! xcodebuild build \
+            -project Multitab.xcodeproj -scheme Multitab \
+            -sdk iphoneos -configuration Release \
+            -derivedDataPath build/device \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            CURRENT_PROJECT_VERSION=${{ steps.ver.outputs.build }} \
+            MT_BUILD_DATE="${{ steps.ver.outputs.date }}" > logs/device.log 2>&1; then
+            grep -E "error:" -A3 logs/device.log | head -300
+            exit 1
+          fi
+          tail -5 logs/device.log
+
+      - name: Đóng gói .ipa
+        run: |
+          rm -rf Payload && mkdir Payload
+          cp -R build/device/Build/Products/Release-iphoneos/Multitab.app Payload/
+          zip -qry Multitab.ipa Payload
+          ls -la Multitab.ipa
+
+      - name: Lưu log build
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: logs-b${{ github.run_number }}
+          path: logs/
+          if-no-files-found: ignore
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Multitab-${{ steps.ver.outputs.version }}-b${{ steps.ver.outputs.build }}
+          path: |
+            Multitab.ipa
+            screenshots/
+          if-no-files-found: warn
+
+      - name: GitHub Release (chỉ khi push lên main)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.ver.outputs.version }}-b${{ steps.ver.outputs.build }}
+          name: Multitab ${{ steps.ver.outputs.version }} (build ${{ steps.ver.outputs.build }})
+          body: "Build ngày ${{ steps.ver.outputs.date }}. Tải Multitab.ipa rồi cài bằng Sideloadly."
+          fail_on_unmatched_files: false
+          files: |
+            Multitab.ipa
+            screenshots/home.png

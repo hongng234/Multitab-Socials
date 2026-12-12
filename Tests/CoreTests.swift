@@ -1,0 +1,148 @@
+import XCTest
+@testable import Multitab
+
+final class PlatformsTests: XCTestCase {
+    func testQuickEntry() {
+        XCTAssertEqual(Platforms.parseQuickEntry("x:nasa", lastPlatform: .x), "https://x.com/search?q=from%3Anasa%20filter%3Amedia&f=live")
+        XCTAssertEqual(Platforms.parseQuickEntry("ig:abc.def", lastPlatform: .x), "https://www.instagram.com/abc.def/")
+        XCTAssertEqual(Platforms.parseQuickEntry("t nasa", lastPlatform: .x), "https://www.tumblr.com/nasa")
+        XCTAssertEqual(Platforms.parseQuickEntry("bsky:alice", lastPlatform: .x), "https://bsky.app/profile/alice.bsky.social")
+        XCTAssertEqual(Platforms.parseQuickEntry("tumblr:#art", lastPlatform: .x), "https://www.tumblr.com/tagged/art")
+        XCTAssertEqual(Platforms.parseQuickEntry("@bob", lastPlatform: .threads), "https://www.threads.com/@bob")
+        XCTAssertEqual(Platforms.parseQuickEntry("x", lastPlatform: .ig), "https://x.com/home")
+        XCTAssertEqual(Platforms.parseQuickEntry("tg:mychannel", lastPlatform: .x), "https://web.telegram.org/k/#@mychannel")
+        XCTAssertEqual(Platforms.parseQuickEntry("https://t.me/s/mychannel", lastPlatform: .x), "https://web.telegram.org/k/#@mychannel")
+        XCTAssertEqual(Platforms.parseQuickEntry("instagram.com/abc", lastPlatform: .x), "https://instagram.com/abc")
+        XCTAssertNil(Platforms.parseQuickEntry("zz:abc", lastPlatform: .x))
+        XCTAssertNil(Platforms.parseQuickEntry("   ", lastPlatform: .x))
+    }
+
+    func testDetect() {
+        XCTAssertEqual(Platforms.detect("https://www.x.com/a"), .x)
+        XCTAssertEqual(Platforms.detect("https://staff.tumblr.com/post/1"), .tumblr)
+        XCTAssertEqual(Platforms.detect("https://web.telegram.org/k/"), .tg)
+        XCTAssertNil(Platforms.detect("https://example.com"))
+    }
+
+    func testGuessTitle() {
+        XCTAssertEqual(Platforms.guessTitle(Platforms.xMediaUrl("nasa")), "@nasa")
+        XCTAssertEqual(Platforms.guessTitle("https://bsky.app/profile/alice.bsky.social"), "@alice")
+        XCTAssertEqual(Platforms.guessTitle("https://www.instagram.com/explore/tags/cat/"), "#cat")
+        XCTAssertEqual(Platforms.guessTitle("https://web.telegram.org/k/#-100123", tgNames: ["-100123": "My group"]), "My group")
+        XCTAssertEqual(Platforms.guessTitle("https://www.facebook.com/groups/12345/", fbNames: ["12345": "Cats"]), "Cats")
+        XCTAssertEqual(Platforms.guessTitle("https://www.facebook.com/groups/12345/"), "Group 12345")
+        XCTAssertEqual(Platforms.guessTitle("https://www.instagram.com/someone/"), "@someone")
+    }
+
+    func testMigrate() {
+        XCTAssertEqual(Platforms.migrateTabUrl("https://x.com/nasa/media"), Platforms.xMediaUrl("nasa"))
+        XCTAssertEqual(Platforms.migrateTabUrl("https://x.com/home/media"), "https://x.com/home/media")
+    }
+
+    func testTgWebUrl() {
+        XCTAssertEqual(Platforms.tgWebUrl("https://t.me/+abcDEF"), "https://web.telegram.org/k/#?tgaddr=tg%3A%2F%2Fjoin%3Finvite%3DabcDEF")
+        XCTAssertNil(Platforms.tgWebUrl("https://t.me/c/123/4"))
+        XCTAssertEqual(Platforms.tgWebUrl("https://t.me/chan_name/42"), "https://web.telegram.org/k/#?tgaddr=tg%3A%2F%2Fresolve%3Fdomain%3Dchan_name%26post%3D42")
+    }
+}
+
+final class FileNamingTests: XCTestCase {
+    let utc = TimeZone(identifier: "UTC")!
+
+    func testDefaultName() {
+        let post = Post(platform: "x", postId: "1866123456789", user: "artist", date: 1_765_478_360_000, postUrl: "", media: [])
+        let media = Media(id: "111", type: .photo, url: "https://pbs.twimg.com/media/GeAbCd?format=jpg&name=orig", ext: "jpg")
+        let p = FileNaming.buildPath(post: post, media: media, index: 0, cfg: NameConfig(), timeZone: utc)
+        XCTAssertEqual(p.folders, ["X", "artist"])
+        XCTAssertEqual(p.base, "artist_2025-12-11_1866123456789_1")
+        XCTAssertEqual(p.ext, "jpg")
+    }
+
+    func testTelegramPostIdAndSanitize() {
+        let post = Post(platform: "tg", postId: "chan_42", user: "a/b:c", date: 0, postUrl: "", media: [])
+        let media = Media(id: "chan_42_p0", type: .photo, url: "https://x/y/photo.jpg", ext: "jpg")
+        let cfg = NameConfig(folderTemplate: "{platform}/{user}", nameTokens: ["postId", "origName"], nameSeparator: "-", dateFormat: "YYYYMMDD")
+        let p = FileNaming.buildPath(post: post, media: media, index: 2, cfg: cfg, timeZone: utc)
+        XCTAssertEqual(p.folders, ["Telegram", "a_b_c"])
+        XCTAssertEqual(p.base, "42-photo")
+    }
+
+    func testDateFormat() {
+        XCTAssertEqual(FileNaming.fmtDate(1_765_478_360_000, "DD-MM-YYYY", timeZone: utc), "11-12-2025")
+        XCTAssertEqual(FileNaming.fmtTime(1_765_478_360_000, timeZone: utc), "183920")
+    }
+}
+
+final class ModelTests: XCTestCase {
+    func testWindowsStateDecodes() throws {
+        let json = """
+        {"version":1,"settings":{"lang":"en","theme":"dark","nameTokens":["user","date"],"maxActive":30,"media":{"type":"video"}},
+         "accounts":[{"id":"default","name":""},{"id":"acc-1","name":"Work"}],
+         "workspaces":[{"id":"w1","name":"Feeds","columns":"4","tabs":[
+            {"id":"t1","url":"https://x.com/nasa/media","accountId":"acc-1","zoom":1.25,"tgPeer":"-100123","color":"#e5484d"},
+            {"id":"t2","url":"https://bsky.app/profile/a","accountId":"gone","emoji":"⭐"},
+            {"id":"t3"}
+         ]}],
+         "activeWorkspace":"nope","tgNames":{"-100123":"G"},"fbNames":{"123":"F"}}
+        """
+        let s = try JSONDecoder().decode(AppState.self, from: Data(json.utf8))
+        XCTAssertEqual(s.settings.lang, "en")
+        XCTAssertEqual(s.settings.nameTokens, ["user", "date"])
+        XCTAssertEqual(s.settings.media.type, "video")
+        XCTAssertEqual(s.workspaces[0].columns, 4)
+        XCTAssertEqual(s.workspaces[0].tabs.count, 2, "tab không có url bị bỏ")
+        XCTAssertEqual(s.workspaces[0].tabs[0].url, Platforms.xMediaUrl("nasa"))
+        XCTAssertEqual(s.workspaces[0].tabs[0].tgPeer, "-100123")
+        XCTAssertEqual(s.workspaces[0].tabs[1].accountId, "default", "tài khoản không còn → mặc định")
+        XCTAssertEqual(s.activeWorkspace, "w1")
+        XCTAssertEqual(s.tgNames["-100123"], "G")
+        // Ghi ra rồi đọc lại
+        let again = try JSONDecoder().decode(AppState.self, from: JSONEncoder().encode(s))
+        XCTAssertEqual(again.workspaces[0].tabs.map(\.id), ["t1", "t2"])
+    }
+
+    func testBackupParse() {
+        let json = """
+        {"app":"multitab-pc","kind":"backup","version":2,"workspaces":[{"name":"A","tabs":[{"url":"https://x.com/home"}]}],
+         "history":[{"key":"x:1","platform":"x","file":"C:/a.jpg","ts":5},{"key":"bad"}]}
+        """
+        let f = Backup.parse(Data(json.utf8))
+        XCTAssertNotNil(f)
+        XCTAssertEqual(f?.tabCount, 1)
+        XCTAssertEqual(f?.history.count, 1)
+        XCTAssertNil(Backup.parse(Data("{}".utf8)))
+    }
+
+    func testPostDecodeLenient() throws {
+        let json = """
+        [{"platform":"x","postId":123,"user":"u","date":"1700000000000","media":[{"id":5,"type":"video","url":"https://v/a.mp4","w":"640","h":360},{"type":"photo"}]},
+         {"platform":"x"}]
+        """
+        let list = try JSONDecoder().decode(LossyArray<Post>.self, from: Data(json.utf8)).items
+        XCTAssertEqual(list.count, 1)
+        XCTAssertEqual(list[0].postId, "123")
+        XCTAssertEqual(list[0].media.count, 1)
+        XCTAssertEqual(list[0].media[0].id, "5")
+        XCTAssertEqual(list[0].media[0].w, 640)
+    }
+}
+
+final class JSEngineTests: XCTestCase {
+    func testBundleLoads() {
+        let e = JSEngine(bundle: .main)
+        XCTAssertNil(e.loadError, e.loadError ?? "")
+        XCTAssertEqual(e.platformOfUrlSync("https://www.instagram.com/p/abc/"), "ig")
+    }
+
+    func testExtractXTimeline() {
+        let body = """
+        {"data":{"x":{"rest_id":"99","core":{"user_results":{"result":{"legacy":{"screen_name":"artist"}}}},
+          "legacy":{"created_at":"Wed Dec 11 18:39:20 +0000 2026","full_text":"hi",
+            "extended_entities":{"media":[{"id_str":"1","type":"photo","media_url_https":"https://pbs.twimg.com/media/Ab.jpg"}]}}}}}
+        """
+        let posts = JSEngine(bundle: .main).extractSync(platform: "x", body: body)
+        XCTAssertEqual(posts.count, 1)
+        XCTAssertEqual(posts.first?.user, "artist")
+        XCTAssertEqual(posts.first?.media.first?.url, "https://pbs.twimg.com/media/Ab?format=jpg&name=orig")
+    }
+}
