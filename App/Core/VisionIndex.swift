@@ -13,7 +13,11 @@ struct VisionInfo: Codable, Hashable {
     /// Đã dò mặt / người chưa (dHash luôn tính vì nhẹ; dò mặt chỉ khi cần)
     var v: Bool? = nil
 
+    /// Đã tính dấu vân mặt (bản b12 trở đi)
+    var fe: Bool? = nil
+
     var analyzed: Bool { v == true }
+    var facesDone: Bool { fe == true }
 }
 
 /// Phân tích ảnh nhỏ của ô lưới bằng Vision có sẵn của iOS (không cần tải mô hình):
@@ -50,7 +54,7 @@ final class VisionIndex: @unchecked Sendable {
         defer { lock.unlock() }
         if pending.contains(id) { return true }
         guard let v = map[id] else { return false }
-        return !full || v.analyzed
+        return !full || v.facesDone
     }
 
     func get(_ id: String) -> VisionInfo? {
@@ -84,23 +88,23 @@ final class VisionIndex: @unchecked Sendable {
         let full = fullScan
         lock.lock()
         let have = map[id]
-        if pending.contains(id) || pending.count > 400 || (have != nil && (!full || have!.analyzed)) {
+        if pending.contains(id) || pending.count > 400 || (have != nil && (!full || have!.facesDone)) {
             lock.unlock()
             return
         }
         pending.insert(id)
         lock.unlock()
         queue.addOperation { [weak self] in
-            let info = VisionIndex.analyze(cg, full: full)
+            let info = VisionIndex.analyze(cg, full: full, id: id)
             self?.store(id, info)
         }
     }
 
     /// Phân tích ngay, đủ cả dò mặt (đã ở luồng nền)
     func analyzeNow(_ id: String, image: UIImage, full: Bool = true) -> VisionInfo? {
-        if let v = get(id), !full || v.analyzed { return v }
+        if let v = get(id), !full || v.facesDone { return v }
         guard let cg = image.cgImage else { return nil }
-        let info = VisionIndex.analyze(cg, full: full)
+        let info = VisionIndex.analyze(cg, full: full, id: id)
         store(id, info)
         return info
     }
@@ -130,16 +134,18 @@ final class VisionIndex: @unchecked Sendable {
         try? data.write(to: fileURL, options: .atomic)
     }
 
-    static func analyze(_ cg: CGImage, full: Bool) -> VisionInfo {
+    /// full: dò thêm người + mặt và tính dấu vân mặt (lưu vào FaceIndex theo id)
+    static func analyze(_ cg: CGImage, full: Bool, id: String) -> VisionInfo {
         let h = dHash(cg) ?? 0
         guard full else { return VisionInfo(f: 0, p: false, h: h, v: false) }
-        let faces = VNDetectFaceRectanglesRequest()
         let humans = VNDetectHumanRectanglesRequest()
         let handler = VNImageRequestHandler(cgImage: cg, options: [:])
-        try? handler.perform([faces, humans])
-        let f = faces.results?.count ?? 0
+        try? handler.perform([humans])
+        let faces = FaceEngine.shared.analyze(cg)
+        FaceIndex.shared.set(id, faces.faces)
+        let f = faces.count
         let p = !(humans.results ?? []).isEmpty || f > 0
-        return VisionInfo(f: f, p: p, h: h, v: true)
+        return VisionInfo(f: f, p: p, h: h, v: true, fe: true)
     }
 
     /// dHash: thu về 9×8 ảnh xám, so từng điểm với điểm bên phải → 64 bit

@@ -594,3 +594,106 @@ final class Batch24Tests: XCTestCase {
         XCTAssertFalse(Settings().media.hideDupes)
     }
 }
+
+final class FaceTests: XCTestCase {
+    func testCosineAndQuantize() {
+        let a = FaceMath.quantize(FaceMath.normalize([3, 4] + [Float](repeating: 0, count: 126)))
+        let b = FaceMath.quantize(FaceMath.normalize([4, 3] + [Float](repeating: 0, count: 126)))
+        XCTAssertEqual(FaceMath.cosine(a, a), 1, accuracy: 0.001)
+        XCTAssertEqual(FaceMath.cosine(a, b), 0.96, accuracy: 0.01)
+        XCTAssertEqual(FaceMath.cosine(a, [Int8](repeating: 0, count: 128)), 0)
+    }
+
+    private func vec(_ seed: Int) -> [Float] {
+        var g = UInt64(seed) &* 6364136223846793005 &+ 1442695040888963407
+        var v: [Float] = []
+        for _ in 0..<128 {
+            g = g &* 6364136223846793005 &+ 1442695040888963407
+            v.append(Float(Int(g >> 33) % 2001 - 1000) / 1000)
+        }
+        return FaceMath.normalize(v)
+    }
+
+    private func near(_ v: [Float], _ k: Float, seed: Int) -> [Float] {
+        let n = vec(seed)
+        return FaceMath.normalize(zip(v, n).map { $0 + k * $1 })
+    }
+
+    func testSearchAndCluster() {
+        let p1 = vec(1), p2 = vec(2)
+        let box = CGRect(x: 0.1, y: 0.1, width: 0.2, height: 0.2)
+        let big = CGRect(x: 0.1, y: 0.1, width: 0.5, height: 0.5)
+        let faces: [String: [FaceEntry]] = [
+            "a": [FaceEntry(box: box, emb: FaceMath.quantize(near(p1, 0.3, seed: 10)))],
+            "b": [FaceEntry(box: big, emb: FaceMath.quantize(near(p1, 0.3, seed: 11)))],
+            "c": [FaceEntry(box: box, emb: FaceMath.quantize(near(p2, 0.3, seed: 12)))],
+            "d": [FaceEntry(box: box, emb: FaceMath.quantize(near(p2, 0.3, seed: 13))),
+                  FaceEntry(box: box, emb: FaceMath.quantize(near(p1, 0.3, seed: 14)))],
+            "e": [FaceEntry(box: box, emb: FaceMath.quantize(vec(3)))],
+        ]
+        let hits = FaceMath.search(FaceMath.quantize(p1), in: faces).map(\.id)
+        XCTAssertEqual(Set(hits), ["a", "b", "d"])
+        let people = FaceMath.cluster(faces, order: ["a", "b", "c", "d", "e"])
+        XCTAssertEqual(people.count, 2)
+        XCTAssertEqual(Set(people[0].mediaIds), ["a", "b", "d"])
+        XCTAssertEqual(people[0].coverId, "b")
+        XCTAssertEqual(Set(people[1].mediaIds), ["c", "d"])
+    }
+
+    func testSimilarityTransform() throws {
+        let t0 = CGAffineTransform(a: 0.5 * cos(0.3), b: 0.5 * sin(0.3), c: -0.5 * sin(0.3), d: 0.5 * cos(0.3), tx: 7, ty: -3)
+        let src = FaceEngine.template.map { $0.applying(t0.inverted()) }
+        let t = try XCTUnwrap(FaceEngine.similarity(from: src, to: FaceEngine.template))
+        for (s, d) in zip(src, FaceEngine.template) {
+            let p = s.applying(t)
+            XCTAssertEqual(p.x, d.x, accuracy: 0.01)
+            XCTAssertEqual(p.y, d.y, accuracy: 0.01)
+        }
+    }
+
+    func testIndexRoundTrip() throws {
+        let e = FaceMath.quantize(vec(5))
+        let m: [String: [FaceEntry]] = ["x|1": [FaceEntry(box: CGRect(x: 0.25, y: 0.5, width: 0.125, height: 0.25), emb: e)], "y": []]
+        let r = try XCTUnwrap(FaceIndex.decode(FaceIndex.encode(m, order: ["y", "x|1"])))
+        XCTAssertEqual(r.order, ["y", "x|1"])
+        XCTAssertEqual(r.map["x|1"]?.first?.emb, e)
+        XCTAssertEqual(r.map["x|1"]?.first?.box, CGRect(x: 0.25, y: 0.5, width: 0.125, height: 0.25))
+        XCTAssertNil(FaceIndex.decode(Data("nope".utf8)))
+    }
+
+    func testAlignedSize() throws {
+        let ctx = try XCTUnwrap(CGContext(data: nil, width: 300, height: 200, bitsPerComponent: 8, bytesPerRow: 0,
+                                          space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        // Nửa trên đỏ, nửa dưới xanh (CG vẽ gốc dưới trái: y 100–200 là nửa trên)
+        ctx.setFillColor(red: 0, green: 0, blue: 1, alpha: 1)
+        ctx.fill(CGRect(x: 0, y: 0, width: 300, height: 200))
+        ctx.setFillColor(red: 1, green: 0, blue: 0, alpha: 1)
+        ctx.fill(CGRect(x: 0, y: 100, width: 300, height: 100))
+        let img = try XCTUnwrap(ctx.makeImage())
+        let f = FaceEngine.Detected(box: CGRect(x: 0, y: 0, width: 1, height: 1), points: nil)
+        let px = try XCTUnwrap(FaceEngine.aligned(img, face: f))
+        XCTAssertEqual(px.count, 112 * 112 * 4)
+        let top = (20 * 112 + 56) * 4
+        let bottom = (60 * 112 + 56) * 4
+        XCTAssertGreaterThan(px[top], 200, "top must stay red (not flipped)")
+        XCTAssertLessThan(px[top + 2], 30)
+        XCTAssertGreaterThan(px[bottom + 2], 200, "bottom must stay blue")
+        XCTAssertLessThan(px[bottom], 30)
+    }
+
+    /// Mô hình Core ML cho kết quả giống bản ONNX gốc (vector tính sẵn bằng onnxruntime)
+    func testModelMatchesReference() throws {
+        XCTAssertTrue(FaceEngine.shared.available, "face model not bundled")
+        var px = [UInt8](repeating: 255, count: 112 * 112 * 4)
+        for y in 0..<112 {
+            for x in 0..<112 {
+                for c in 0..<3 { px[(y * 112 + x) * 4 + c] = UInt8((c * 37 + y * 3 + x * 5) % 256) }
+            }
+        }
+        let ref: [Float] = [0.22238, 0.13777, -0.01655, -0.00655, -0.14842, -0.01462, -0.10494, -0.10017, 0.09955, 0.04006, -0.00590, -0.04373, -0.00093, -0.02261, 0.15905, -0.12540, 0.18125, 0.08401, 0.00172, 0.11319, -0.14655, -0.03667, 0.01502, 0.06978, 0.05078, 0.02245, -0.03505, 0.15335, -0.00712, -0.01213, -0.04851, 0.03607, -0.13006, -0.11776, -0.07615, 0.00895, 0.02549, 0.17896, -0.00091, 0.16441, -0.12380, -0.08803, 0.07970, -0.08072, -0.09588, 0.19008, -0.09024, -0.02574, 0.03399, -0.06374, 0.03157, 0.02131, 0.04990, -0.02040, -0.11719, 0.11138, -0.07202, 0.26356, 0.08042, 0.04724, -0.02966, -0.03767, 0.01189, -0.09992, 0.01895, 0.20522, 0.05899, 0.01298, 0.01801, -0.01503, 0.00846, -0.09761, -0.11862, -0.06154, 0.10240, 0.02922, 0.07100, 0.08814, 0.08282, 0.23444, 0.03800, 0.04502, -0.03043, -0.01451, 0.09632, -0.00472, 0.09583, 0.04186, 0.01197, -0.07683, 0.02409, 0.01203, -0.01952, 0.10822, 0.03125, -0.01910, -0.17877, -0.05947, 0.09555, -0.00445, -0.09881, -0.10267, 0.14239, -0.12633, 0.04561, 0.08173, 0.11075, -0.03194, 0.03479, 0.05695, -0.12602, -0.10145, 0.12054, 0.03494, -0.04009, 0.01994, 0.11467, 0.01733, -0.02805, -0.01578, 0.06552, -0.05226, 0.00272, -0.00601, 0.03486, -0.04374, 0.03561, 0.00131]
+        let out = try XCTUnwrap(FaceEngine.shared.embedding(rgba: px))
+        var dot: Float = 0
+        for i in 0..<128 { dot += out[i] * ref[i] }
+        XCTAssertGreaterThan(dot, 0.995)
+    }
+}

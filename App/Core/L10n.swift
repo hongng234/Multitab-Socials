@@ -288,6 +288,21 @@ enum L10n {
         "undoFolder": "folder {name}",
         "deletedX": "Đã xóa {name}",
         "restoredX": "Đã khôi phục {name}",
+        // Khuôn mặt
+        "findPerson": "Tìm người này",
+        "facesLooking": "Đang tìm khuôn mặt…",
+        "noFaceFound": "Không thấy khuôn mặt nào trong ảnh này (mặt quá nhỏ, nghiêng hoặc bị che)",
+        "faceModelMissing": "Không nạp được mô hình nhận diện khuôn mặt",
+        "pickFace": "Ảnh có nhiều người, chọn một khuôn mặt:",
+        "personNone": "Chưa thấy ảnh nào khác có người này trong lưới",
+        "personFound": "{n} ảnh có người này",
+        "personPhotos": "{n} ảnh",
+        "faceNote": "Nhận diện chạy trên máy, không gửi ảnh đi đâu. Chỉ so với ảnh đã phân tích; mặt nghiêng, nhỏ hoặc mờ có thể bị sót hoặc nhầm.",
+        "facesNotAnalyzed": "Còn {n} ảnh trong lưới chưa phân tích khuôn mặt",
+        "facesAnalyzeNow": "Phân tích ngay",
+        "peopleTitle": "👤 Người trong lưới",
+        "peopleNone": "Chưa gom được người nào (cần ít nhất 2 ảnh cùng một người đã phân tích)",
+        "peopleNote": "App tự gom các ảnh có cùng khuôn mặt. Có thể tách một người thành hai nhóm, hoặc gộp nhầm người giống nhau.",
     ]
 
     static let en: [String: String] = [
@@ -560,5 +575,20 @@ enum L10n {
         "undoFolder": "folder {name}",
         "deletedX": "Deleted {name}",
         "restoredX": "Restored {name}",
+        // Khuôn mặt
+        "findPerson": "Find this person",
+        "facesLooking": "Looking for faces…",
+        "noFaceFound": "No face found in this image (too small, turned or covered)",
+        "faceModelMissing": "Could not load the face recognition model",
+        "pickFace": "Several people, pick a face:",
+        "personNone": "No other image with this person in the grid yet",
+        "personFound": "{n} images with this person",
+        "personPhotos": "{n} images",
+        "faceNote": "Recognition runs on the device and never sends images anywhere. Only analyzed images are compared; turned, small or blurry faces can be missed or mixed up.",
+        "facesNotAnalyzed": "{n} images in the grid have no face analysis yet",
+        "facesAnalyzeNow": "Analyze now",
+        "peopleTitle": "👤 People in grid",
+        "peopleNone": "No people grouped yet (needs at least 2 analyzed images of the same person)",
+        "peopleNote": "The app groups images with the same face. A person may be split into two groups, or look-alikes merged.",
     ]
 }

@@ -567,7 +567,8 @@ enum ImageScanner {
             guard let url = it.media.gridImage else { continue }
             let acc = model.store.accountId(forTab: it.tabId)
             let cookies = await model.accounts.cookies(for: acc)
-            if let img = await ImageLoader.shared.load(url, platform: PlatformID(rawValue: it.post.platform), cookies: cookies, maxPixel: 400) {
+            // Ảnh lớn hơn ảnh lưới một chút để mặt đủ rõ khi nhận diện
+            if let img = await ImageLoader.shared.load(url, platform: PlatformID(rawValue: it.post.platform), cookies: cookies, maxPixel: 800) {
                 let id = it.id
                 await Task.detached(priority: .utility) {
                     _ = VisionIndex.shared.analyzeNow(id, image: img)

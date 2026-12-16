@@ -101,6 +101,8 @@ struct MediaGridView: View {
     @EnvironmentObject private var jobs: JobCenter
     @State private var storyRoute: StoryRoute?
     @State private var similarOf: MediaItem?
+    @State private var faceOf: MediaItem?
+    @State private var showPeople = false
 
     @StateObject private var grid = MediaGridModel()
     @State private var frames = CellFrames()
@@ -251,6 +253,12 @@ struct MediaGridView: View {
         }
         .sheet(item: $similarOf) { it in
             SimilarSheet(item: it, pool: grid.flat)
+        }
+        .sheet(item: $faceOf) { it in
+            FaceSearchSheet(item: it, pool: grid.flat)
+        }
+        .sheet(isPresented: $showPeople) {
+            PeopleSheet(pool: grid.flat)
         }
         .onChange(of: more.loading) { _, loading in
             if loading {
@@ -715,6 +723,9 @@ struct MediaGridView: View {
             Button {
                 similarOf = item
             } label: { Label(tr("findSimilar"), systemImage: "square.on.square.dashed") }
+            Button {
+                faceOf = item
+            } label: { Label(tr("findPerson"), systemImage: "person.crop.square") }
         }
         if !item.post.postUrl.isEmpty {
             Button {
@@ -809,6 +820,9 @@ struct MediaGridView: View {
                     Task { await ImageScanner.scan(items, model: model) }
                 } label: { Label(tr("scanGrid"), systemImage: "wand.and.stars") }
                 .disabled(jobs.running)
+                Button {
+                    showPeople = true
+                } label: { Label(tr("peopleTitle"), systemImage: "person.2.crop.square.stack") }
                 Button {
                     let list = grid.flat.map(\.post)
                     Task {

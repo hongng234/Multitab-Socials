@@ -22,3 +22,9 @@ The version number is `MARKETING_VERSION` in `project.yml`. The build number and
    iOS 16 and later also need **Developer Mode** turned on (Settings → Privacy & Security).
 
 With a free Apple ID the app expires after 7 days. Re-sign it with Sideloadly (your data in the app is kept).
+
+## Third-party
+
+- Face recognition uses **SFace** from [OpenCV Zoo](https://github.com/opencv/opencv_zoo/tree/main/models/face_recognition_sface)
+  (Apache License 2.0), converted to Core ML with `.github/scripts/convert_face_model.py`.
+  License text: `App/Resources/Models/SFace-LICENSE.txt`. Recognition runs on the device only.
