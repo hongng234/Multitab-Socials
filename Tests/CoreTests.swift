@@ -501,3 +501,96 @@ final class CacheRulesTests: XCTestCase {
         XCTAssertEqual(store.get(id)?.items.count, 0)
     }
 }
+
+final class Batch24Tests: XCTestCase {
+    private func item(_ id: String, user: String = "abc") -> MediaItem {
+        let m = Media(id: id, type: .photo, url: "https://x/\(id).jpg", ext: "jpg")
+        let p = Post(platform: "tumblr", postId: "p" + id, user: user, date: 1_700_000_000_000, postUrl: "", repost: false, text: "", media: [m])
+        return MediaItem(post: p, media: m, index: 0, tabId: "t", seq: 0)
+    }
+
+    func testSuggestParse() {
+        XCTAssertEqual(UserSuggest.parse("t ser")?.platform, .tumblr)
+        XCTAssertEqual(UserSuggest.parse("t ser")?.partial, "ser")
+        XCTAssertEqual(UserSuggest.parse("b:@abc")?.partial, "abc")
+        XCTAssertEqual(UserSuggest.parse("x ")?.partial, "")
+        XCTAssertNil(UserSuggest.parse("hello"))
+        XCTAssertNil(UserSuggest.parse("zz abc"))
+        XCTAssertNil(UserSuggest.parse("t two words"))
+    }
+
+    func testSuggestRank() {
+        let c: [String: Double] = ["service4cops": 5, "SerenaArt": 50, "myservice": 100, "other": 1000]
+        XCTAssertEqual(UserSuggest.rank("ser", candidates: c), ["SerenaArt", "service4cops", "myservice"])
+        XCTAssertEqual(UserSuggest.rank("", candidates: c, limit: 2), ["other", "myservice"])
+        XCTAssertEqual(UserSuggest.rank("other", candidates: c), [])
+    }
+
+    func testDHashDistance() {
+        XCTAssertEqual(VisionIndex.distance(0b1011, 0b0010), 2)
+        XCTAssertEqual(VisionIndex.distance(.max, 0), 64)
+    }
+
+    func testDHashOfGradient() throws {
+        // Ảnh sáng dần từ trái sang phải: mọi điểm tối hơn điểm bên phải → 0
+        let w = 90
+        let h = 80
+        var px = [UInt8](repeating: 0, count: w * h)
+        for y in 0..<h { for x in 0..<w { px[y * w + x] = UInt8(x * 255 / (w - 1)) } }
+        let ctx = try XCTUnwrap(CGContext(data: &px, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w,
+                                          space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue))
+        let img = try XCTUnwrap(ctx.makeImage())
+        XCTAssertEqual(VisionIndex.dHash(img), 0)
+    }
+
+    func testDedupeAndSimilar() {
+        let a = item("a"), b = item("b"), c = item("c"), d = item("d")
+        var ctx = GridContext()
+        ctx.vision = [
+            a.id: VisionInfo(f: 0, p: false, h: 0xFFFF_0000_FFFF_0000),
+            b.id: VisionInfo(f: 0, p: false, h: 0xFFFF_0000_FFFF_0001), // gần a (1 bit)
+            c.id: VisionInfo(f: 1, p: true, h: 0x0F0F_0F0F_0F0F_0F0F, v: true),
+        ]
+        let out = MediaGrid.dedupe([a, b, c, d], ctx)
+        XCTAssertEqual(out.map(\.id), [a.id, c.id, d.id])
+        // Khác màu chủ đạo → không coi là trùng
+        ctx.colors = [a.id: "red", b.id: "blue"]
+        XCTAssertEqual(MediaGrid.dedupe([a, b], ctx).count, 2)
+        let sim = MediaGrid.similar(to: ctx.vision[a.id]!, in: [a, b, c, d], vision: ctx.vision, exclude: a.id)
+        XCTAssertEqual(sim.map(\.id), [b.id])
+    }
+
+    func testPeopleAndGoneFilters() {
+        let a = item("a"), b = item("b"), c = item("c")
+        var ctx = GridContext()
+        ctx.vision = [
+            a.id: VisionInfo(f: 2, p: true, h: 1, v: true),
+            b.id: VisionInfo(f: 0, p: true, h: 2, v: true),
+            c.id: VisionInfo(f: 0, p: false, h: 3, v: false), // chưa dò mặt → không tính
+        ]
+        var q = MediaQuery()
+        q.people = "face"
+        XCTAssertEqual(MediaGrid.filter([a, b, c], q, ctx).map(\.id), [a.id])
+        q.people = "person"
+        XCTAssertEqual(MediaGrid.filter([a, b, c], q, ctx).map(\.id), [a.id, b.id])
+        q.people = "none"
+        XCTAssertEqual(MediaGrid.filter([a, b, c], q, ctx).count, 0)
+        q = MediaQuery()
+        q.goneOnly = true
+        ctx.gone = [b.post.key]
+        XCTAssertEqual(MediaGrid.filter([a, b, c], q, ctx).map(\.id), [b.id])
+    }
+
+    func testNewSettingsDecode() throws {
+        let json = #"{"gradient": 99, "privacyBlur": true, "autoBackup": "hourly", "watchUsers": ["bsky:abc.bsky.social", "x:nope", "tumblr:art"], "media": {"people": "face", "goneOnly": true, "hideDupes": true}}"#
+        let s = try JSONDecoder().decode(Settings.self, from: Data(json.utf8))
+        XCTAssertEqual(s.gradient, 12)
+        XCTAssertTrue(s.privacyBlur)
+        XCTAssertEqual(s.autoBackup, "off")
+        XCTAssertEqual(s.watchUsers, ["bsky:abc.bsky.social", "tumblr:art"])
+        XCTAssertEqual(s.media.people, "face")
+        XCTAssertTrue(s.media.goneOnly)
+        XCTAssertTrue(s.media.hideDupes)
+        XCTAssertFalse(Settings().media.hideDupes)
+    }
+}

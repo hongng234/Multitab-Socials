@@ -16,9 +16,11 @@ struct MultitabApp: App {
                 .environmentObject(model.pool)
                 .environmentObject(model.more)
                 .environmentObject(model.collections)
+                .environmentObject(model.jobs)
+                .environmentObject(model.follows)
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active { model.history.invalidate() }
+            if phase == .active { model.becameActive() }
             if phase == .background {
                 model.store.saveNow()
                 model.posts.saveNow()
@@ -30,6 +32,7 @@ struct MultitabApp: App {
 struct RootView: View {
     @EnvironmentObject private var store: AppStore
     @EnvironmentObject private var downloader: Downloader
+    @Environment(\.scenePhase) private var scenePhase
     @State private var section = 0
 
     var body: some View {
@@ -47,6 +50,12 @@ struct RootView: View {
             SettingsScreen()
                 .tabItem { Label(tr("navSettings"), systemImage: "gearshape") }
                 .tag(3)
+        }
+        .tint(GradientTheme.pick(store.state.settings.gradient)?.a)
+        .overlay(alignment: .bottom) { JobBanner() }
+        .overlay {
+            // 🔒 Che nội dung trong trình chuyển app
+            if store.state.settings.privacyBlur && scenePhase != .active { PrivacyCover() }
         }
         .preferredColorScheme(store.colorScheme)
         .id(store.state.settings.lang) // đổi ngôn ngữ → vẽ lại toàn bộ

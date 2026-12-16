@@ -91,6 +91,36 @@ final class JSEngine: @unchecked Sendable {
         }
     }
 
+    /// Gọi một hàm mt.* trên hàng đợi JS, trả về chuỗi
+    func callAsync(_ fn: String, _ args: [Any]) async -> String {
+        await withCheckedContinuation { cont in
+            queue.async { cont.resume(returning: self.call(fn, args)) }
+        }
+    }
+
+    struct IgStory: Decodable {
+        var found: Bool
+        var exists: Bool
+        var `private`: Bool
+        var user: String
+        var posts: LossyArray<Post>
+    }
+
+    func igStory(html: String, kind: String, id: String) async -> IgStory? {
+        let s = await callAsync("igStory", [html, kind, id])
+        return s.data(using: .utf8).flatMap { try? JSONDecoder().decode(IgStory.self, from: $0) }
+    }
+
+    func fbBucket(html: String, user: String) async -> String? {
+        let s = await callAsync("fbBucket", [html, user])
+        return s.isEmpty || s == "null" ? nil : s
+    }
+
+    func fbStory(html: String, bucketId: String) async -> [Post] {
+        let s = await callAsync("fbStory", [html, bucketId])
+        return s.data(using: .utf8).flatMap { try? JSONDecoder().decode(LossyArray<Post>.self, from: $0) }?.items ?? []
+    }
+
     func xSynToken(_ id: String) async -> String {
         await withCheckedContinuation { cont in
             queue.async { cont.resume(returning: self.call("xSynToken", [id])) }

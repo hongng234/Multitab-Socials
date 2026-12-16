@@ -69,7 +69,10 @@ final class MediaGridModel: ObservableObject {
         ctx.randomSeed = seed
         ctx.lang = L10n.lang
         if q.hideDownloaded || q.sort == "notDownloaded" { ctx.downloaded = history.downloadedSet() }
-        if q.color != "all" { ctx.colors = ColorIndex.shared.snapshot() }
+        if q.color != "all" || q.hideDupes { ctx.colors = ColorIndex.shared.snapshot() }
+        VisionIndex.shared.fullScan = q.people != "all"
+        if q.people != "all" || q.hideDupes { ctx.vision = VisionIndex.shared.snapshot() }
+        if q.goneOnly { ctx.gone = GoneChecker.goneKeys() }
 
         let spec = inp.spec
         let snap = posts.snapshot()

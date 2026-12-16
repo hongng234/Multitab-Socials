@@ -10,6 +10,16 @@ struct TabsScreen: View {
     @EnvironmentObject private var store: AppStore
     @EnvironmentObject private var posts: PostStore
     @EnvironmentObject private var pool: WebPool
+    @EnvironmentObject private var history: DownloadHistory
+    @EnvironmentObject private var follows: FollowStore
+    @State private var undoToast: String?
+    @State private var diagTabId: String?
+    @State private var collapsed = Set<String>()
+    @State private var showNewFolder = false
+    @State private var folderName = ""
+    @State private var folderForTab: String?
+    @State private var renameFolderId: String?
+    @State private var showRenameFolder = false
 
     @State private var path: [TabRoute] = []
     @State private var quick = ""
@@ -40,14 +50,11 @@ struct TabsScreen: View {
                     if ws.tabs.isEmpty {
                         emptyState
                     } else {
-                        let cols = Array(repeating: GridItem(.flexible(), spacing: 10), count: max(1, store.state.settings.tabColumns))
-                        LazyVGrid(columns: cols, spacing: 10) {
-                            ForEach(orderedTabs) { tab in
-                                NavigationLink(value: TabRoute(tabId: tab.id)) {
-                                    TabCard(tab: tab, columns: store.state.settings.tabColumns)
-                                }
-                                .buttonStyle(.plain)
-                                .contextMenu { tabMenu(tab) }
+                        tabGrid(orderedTabs.filter { $0.folder == nil || !folderIds.contains($0.folder!) })
+                        ForEach(ws.folders) { f in
+                            folderHeader(f)
+                            if !collapsed.contains(f.id) {
+                                tabGrid(orderedTabs.filter { $0.folder == f.id })
                             }
                         }
                     }
@@ -95,6 +102,101 @@ struct TabsScreen: View {
             }
             .sheet(isPresented: $showReorder) { ReorderTabsSheet(wsId: ws.id) }
             .sheet(isPresented: $showPasteUsers) { PasteUsersSheet() }
+            .sheet(item: Binding(get: { diagTabId.map { DiagRoute(id: $0) } }, set: { diagTabId = $0?.id })) { r in
+                DiagnosticsSheet(tabId: r.id)
+            }
+            .textPrompt(tr("newFolder"), isPresented: $showNewFolder, text: $folderName) { name in
+                if let f = store.addFolder(name: name), let t = folderForTab {
+                    store.updateTab(t) { $0.folder = f.id }
+                }
+                folderForTab = nil
+            }
+            .textPrompt(tr("renameFolder"), isPresented: $showRenameFolder, text: $folderName) { name in
+                if let id = renameFolderId { store.renameFolder(id, to: name) }
+            }
+            .themedBars(store.state.settings.gradient)
+            .overlay(alignment: .bottom) { undoBar }
+            .onChange(of: store.undoStack.count) { old, new in
+                if new > old, let l = store.undoStack.last?.label { showUndo(tr("deletedX", ["name": l])) }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .deviceDidShake)) { _ in
+                doUndo()
+            }
+        }
+    }
+
+    private var folderIds: Set<String> { Set(ws.folders.map(\.id)) }
+
+    @ViewBuilder
+    private func tabGrid(_ tabs: [Tab]) -> some View {
+        let cols = Array(repeating: GridItem(.flexible(), spacing: 10), count: max(1, store.state.settings.tabColumns))
+        LazyVGrid(columns: cols, spacing: 10) {
+            ForEach(tabs) { tab in
+                NavigationLink(value: TabRoute(tabId: tab.id)) {
+                    TabCard(tab: tab, columns: store.state.settings.tabColumns)
+                }
+                .buttonStyle(.plain)
+                .contextMenu { tabMenu(tab) }
+            }
+        }
+    }
+
+    private func folderHeader(_ f: TabFolder) -> some View {
+        let n = ws.tabs.filter { $0.folder == f.id }.count
+        let isCollapsed = collapsed.contains(f.id)
+        return Button {
+            if isCollapsed { collapsed.remove(f.id) } else { collapsed.insert(f.id) }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: isCollapsed ? "chevron.right" : "chevron.down").font(.caption.bold())
+                Image(systemName: "folder.fill").foregroundStyle(.secondary)
+                Text(f.name).font(.subheadline.bold())
+                Text("\(n)").font(.caption).foregroundStyle(.secondary)
+                Spacer()
+            }
+            .padding(.top, 6)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            Button {
+                renameFolderId = f.id
+                folderName = f.name
+                showRenameFolder = true
+            } label: { Label(tr("renameFolder"), systemImage: "pencil") }
+            Button(role: .destructive) { store.deleteFolder(f.id) } label: { Label(tr("deleteFolder"), systemImage: "folder.badge.minus") }
+        }
+    }
+
+    @ViewBuilder
+    private var undoBar: some View {
+        if let undoToast {
+            HStack(spacing: 12) {
+                Text(undoToast).font(.footnote).lineLimit(1)
+                Button(tr("undo")) { doUndo() }.font(.footnote.bold())
+            }
+            .padding(.horizontal, 14).padding(.vertical, 10)
+            .background(.regularMaterial, in: Capsule())
+            .padding(.bottom, 10)
+            .transition(.move(edge: .bottom).combined(with: .opacity))
+        }
+    }
+
+    private func showUndo(_ s: String) {
+        withAnimation { undoToast = s }
+        Task {
+            try? await Task.sleep(nanoseconds: 6_000_000_000)
+            if undoToast == s { withAnimation { undoToast = nil } }
+        }
+    }
+
+    private func doUndo() {
+        guard let l = store.undo() else { return }
+        let s = tr("restoredX", ["name": l])
+        withAnimation { undoToast = s }
+        Task {
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            if undoToast == s { withAnimation { undoToast = nil } }
         }
     }
 
@@ -126,11 +228,25 @@ struct TabsScreen: View {
                     Button(e) { store.state.workspaces[store.activeIndex].emoji = e }
                 }
             } label: { Label(tr("groupEmoji"), systemImage: "face.smiling") }
+            Menu {
+                Button(tr("none")) { store.state.workspaces[store.activeIndex].color = "" }
+                ForEach(LOOK_COLORS, id: \.self) { c in
+                    Button { store.state.workspaces[store.activeIndex].color = c } label: {
+                        Label(colorName(c), systemImage: ws.color == c ? "checkmark.circle.fill" : "circle.fill")
+                    }
+                }
+            } label: { Label(tr("groupColor"), systemImage: "paintpalette") }
+            Button {
+                folderName = ""
+                folderForTab = nil
+                showNewFolder = true
+            } label: { Label(tr("newFolder"), systemImage: "folder.badge.plus") }
             if store.state.workspaces.count > 1 {
                 Button(role: .destructive) { showDeleteGroup = true } label: { Label(tr("deleteGroup"), systemImage: "trash") }
             }
         } label: {
             HStack(spacing: 4) {
+                if !ws.color.isEmpty { Circle().fill(Color(hex: ws.color)).frame(width: 8, height: 8) }
                 Text(groupTitle).font(.headline).lineLimit(1)
                 Image(systemName: "chevron.down").font(.caption.bold())
             }
@@ -165,6 +281,25 @@ struct TabsScreen: View {
                 Button(action: addQuick) { Image(systemName: "plus.circle.fill").font(.title2) }
                     .disabled(quick.trimmed.isEmpty)
             }
+            let sugg = suggestions
+            if !sugg.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(sugg, id: \.self) { name in
+                            Button {
+                                pickSuggestion(name)
+                            } label: {
+                                Label(name, systemImage: "person")
+                            }
+                            .font(.caption)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(Color.accentColor.opacity(0.15), in: Capsule())
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
             if quickError {
                 Text(tr("quickInvalid")).font(.caption).foregroundStyle(.red)
             } else if store.state.accounts.count > 1, quickAccount != "default" {
@@ -194,6 +329,31 @@ struct TabsScreen: View {
         }
         .padding(.top, 60)
         .frame(maxWidth: .infinity)
+    }
+
+    /// Gợi ý user khi gõ "t ", "x ", "b ", "i "...: từ bài đã thấy, lịch sử tải, ô thêm nhanh, danh sách follow
+    private var suggestions: [String] {
+        guard let parsed = UserSuggest.parse(quick) else { return [] }
+        let p = parsed.platform
+        var c: [String: Double] = [:]
+        for (u, n) in posts.usersByPlatform()[p.rawValue] ?? [:] { c[u, default: 0] += Double(n) }
+        for e in history.entries.values where e.platform == p.rawValue && !e.user.isEmpty { c[e.user, default: 0] += 2 }
+        for name in follows.follows[p.rawValue] ?? [] { c[name, default: 0] += 30 }
+        for h in store.state.quickHistory {
+            if let hp = UserSuggest.parse(h), hp.platform == p, !hp.partial.isEmpty { c[hp.partial, default: 0] += 50 }
+        }
+        return UserSuggest.rank(parsed.partial, candidates: c)
+    }
+
+    private func pickSuggestion(_ name: String) {
+        guard let parsed = UserSuggest.parse(quick) else { return }
+        quick = parsed.platform.rawValue + ":" + name
+        addQuick()
+    }
+
+    private func colorName(_ hex: String) -> String {
+        let i = LOOK_COLORS.firstIndex(of: hex) ?? 0
+        return tr("lookColor\(i)")
     }
 
     private func addQuick() {
@@ -242,9 +402,31 @@ struct TabsScreen: View {
                 Button(e) { store.updateTab(tab.id) { $0.emoji = e } }
             }
         } label: { Label(tr("tabEmoji"), systemImage: "face.smiling") }
+        Menu {
+            Button(tr("none")) { store.updateTab(tab.id) { $0.color = "" } }
+            ForEach(LOOK_COLORS, id: \.self) { c in
+                Button { store.updateTab(tab.id) { $0.color = c } } label: {
+                    Label(colorName(c), systemImage: tab.color == c ? "checkmark.circle.fill" : "circle.fill")
+                }
+            }
+        } label: { Label(tr("tabColor"), systemImage: "paintpalette") }
+        Menu {
+            Button(tr("noFolder")) { store.updateTab(tab.id) { $0.folder = nil } }
+            ForEach(ws.folders) { f in
+                Button { store.updateTab(tab.id) { $0.folder = f.id } } label: {
+                    if tab.folder == f.id { Label(f.name, systemImage: "checkmark") } else { Text(f.name) }
+                }
+            }
+            Button {
+                folderName = ""
+                folderForTab = tab.id
+                showNewFolder = true
+            } label: { Label(tr("newFolder"), systemImage: "folder.badge.plus") }
+        } label: { Label(tr("moveToFolder"), systemImage: "folder") }
         Button {
             store.updateTab(tab.id) { $0.pinned.toggle() }
         } label: { Label(tab.pinned ? tr("unpin") : tr("pin"), systemImage: tab.pinned ? "pin.slash" : "pin") }
+        Button { diagTabId = tab.id } label: { Label(tr("diagnostics"), systemImage: "stethoscope") }
         Button {
             store.updateTab(tab.id) { $0.keepAwake.toggle() }
         } label: { Label(tab.keepAwake ? tr("allowSleep") : tr("keepAwake"), systemImage: tab.keepAwake ? "moon" : "sun.max") }
@@ -253,7 +435,7 @@ struct TabsScreen: View {
                 ForEach(store.state.workspaces.filter { $0.id != ws.id }) { w in
                     Button(w.name) { store.moveTab(tab.id, toWorkspace: w.id) }
                 }
-            } label: { Label(tr("moveToGroup"), systemImage: "folder") }
+            } label: { Label(tr("moveToGroup"), systemImage: "rectangle.stack") }
         }
         if pool.existing(tab.id) != nil {
             Button { pool.sleep(tab.id) } label: { Label(tr("sleepTab"), systemImage: "zzz") }
@@ -385,4 +567,8 @@ struct PasteUsersSheet: View {
         result = tr("pasteResult", ["n": ok]) + (bad.isEmpty ? "" : "\n" + tr("pasteBad") + ": " + bad.prefix(10).joined(separator: ", "))
         if bad.isEmpty { dismiss() }
     }
+}
+
+struct DiagRoute: Identifiable {
+    let id: String
 }

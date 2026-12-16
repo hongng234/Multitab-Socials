@@ -119,6 +119,8 @@ struct SettingsScreen: View {
                     Text(tr("bkNoLogin"))
                 }
 
+                ExtraSettingsSections()
+
                 CacheSection()
 
                 Section(tr("about")) {

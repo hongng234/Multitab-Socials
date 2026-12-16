@@ -134,7 +134,7 @@ struct MediaSettings: Codable, Hashable {
     var source: String = "all"      // all | ws:<id> | tab:<id>
     var type: String = "all"        // all | photo | video | gif
     var hideReposts: Bool = false
-    var hideDupes: Bool = true
+    var hideDupes: Bool = false
     var hideDownloaded: Bool = false
     var size: Double = 230
     var group: String = "none"
@@ -143,6 +143,8 @@ struct MediaSettings: Codable, Hashable {
     var minSize: String = "all"
     var orient: String = "all"
     var color: String = "all"
+    var people: String = "all"
+    var goneOnly: Bool = false
 
     init() {}
 
@@ -151,7 +153,7 @@ struct MediaSettings: Codable, Hashable {
         source = c.str(.source, "all")
         type = c.str(.type, "all")
         hideReposts = c.bool(.hideReposts)
-        hideDupes = c.bool(.hideDupes, true)
+        hideDupes = c.bool(.hideDupes, false)
         hideDownloaded = c.bool(.hideDownloaded)
         size = c.num(.size, 230)
         group = c.str(.group, "none")
@@ -162,6 +164,8 @@ struct MediaSettings: Codable, Hashable {
         minSize = MediaSettings.pick(c.str(.minSize), MediaQuery.sizes)
         orient = MediaSettings.pick(c.str(.orient), MediaQuery.orients)
         color = MediaSettings.pick(c.str(.color), MediaQuery.colors)
+        people = MediaSettings.pick(c.str(.people), MediaQuery.peoples)
+        goneOnly = c.bool(.goneOnly)
     }
 
     /// Giá trị lạ (file cũ / file bản Windows) → giá trị đầu tiên
@@ -190,6 +194,17 @@ struct Settings: Codable, Hashable {
     var maxLive: Int = 3                 // số trang web chạy cùng lúc
     var mediaColumns: Int = 2
     var tabColumns: Int = 2
+    /// Bộ màu gradient (0 = mặc định, 1–12)
+    var gradient: Int = 0
+    /// Làm mờ app khi chuyển sang app khác
+    var privacyBlur: Bool = false
+    /// Tự sao lưu: off | daily | weekly
+    var autoBackup: String = "off"
+    /// Theo dõi user (kiểm tra bài mới lúc mở app): "bsky:tên", "tumblr:tên"
+    var watchUsers: [String] = []
+    var watchAutoDownload: Bool = false
+    /// Tên Bluesky của bạn (để đọc danh sách follow công khai, gợi ý user)
+    var bskyHandle: String = ""
 
     init() {}
 
@@ -214,6 +229,13 @@ struct Settings: Codable, Hashable {
         maxLive = clamp(c.int(.maxLive, 3), 1, 6)
         mediaColumns = clamp(c.int(.mediaColumns, 2), 1, 4)
         tabColumns = clamp(c.int(.tabColumns, 2), 1, 2)
+        gradient = clamp(c.int(.gradient, 0), 0, 12)
+        privacyBlur = c.bool(.privacyBlur)
+        let ab = c.str(.autoBackup, "off")
+        autoBackup = ["off", "daily", "weekly"].contains(ab) ? ab : "off"
+        watchUsers = c.list(.watchUsers, String.self).filter { $0.matches("^(bsky|tumblr):[\\w.-]+$") }
+        watchAutoDownload = c.bool(.watchAutoDownload)
+        bskyHandle = c.str(.bskyHandle)
     }
 }
 

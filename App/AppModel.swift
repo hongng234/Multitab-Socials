@@ -13,6 +13,11 @@ final class AppModel: ObservableObject {
     private(set) var downloader: Downloader!
     private(set) var more: MoreLoader!
     private(set) var tumblr: TumblrFeedFetcher!
+    let jobs = JobCenter()
+    let follows = FollowStore()
+    private(set) var userFetcher: UserFetcher!
+    private(set) var stories: StoryFetcher!
+    private(set) var watch: WatchChecker!
 
     init() {
         store = AppStore()
@@ -23,12 +28,16 @@ final class AppModel: ObservableObject {
         downloader = Downloader(model: self)
         more = MoreLoader(model: self)
         tumblr = TumblrFeedFetcher(model: self)
+        userFetcher = UserFetcher(model: self)
+        stories = StoryFetcher(model: self)
+        watch = WatchChecker(model: self)
         // Khởi động bộ đọc sớm (nạp extract.js)
         DispatchQueue.global(qos: .utility).async { _ = JSEngine.shared }
         // Bộ nhớ đệm: nạp lại bài đã bắt lần trước, dọn ảnh cũ nếu quá dung lượng
         var valid = Set<String>()
         for ws in store.state.workspaces { for t in ws.tabs { valid.insert(t.id) } }
         for f in store.state.feeds { valid.insert(f.sourceTabId) }
+        for t in Feeds.extraTabIds { valid.insert(t) }
         let postStore: PostStore = posts
         let validTabs = valid
         Task { @MainActor in await postStore.loadCache(validTabs: validTabs) }
@@ -41,11 +50,18 @@ final class AppModel: ObservableObject {
     /// Tab đang xem toàn màn hình (không cho ngủ khi thiếu bộ nhớ)
     @Published var focusedTabId: String?
 
-    /// Xóa tab: đóng trang, bỏ post đã bắt
+    /// Xóa tab: đóng trang. Bài đã bắt giữ lại trong phiên để Hoàn tác thì lưới hiện lại ngay
+    /// (lần mở app sau, bài của tab không còn sẽ bị bỏ khi nạp bộ nhớ đệm).
     func deleteTab(_ tabId: String) {
         pool.close(tabId)
-        posts.forgetTab(tabId)
         store.removeTab(tabId)
+    }
+
+    /// App mở / quay lại: kiểm tra user đang theo dõi, tự sao lưu nếu tới hạn
+    func becameActive() {
+        history.invalidate()
+        watch.checkIfDue()
+        AutoBackup.runIfDue(store: store, history: history)
     }
 
     /// Xóa Nhóm Media: đóng trang chạy ngầm, bỏ post đã lấy
@@ -61,7 +77,6 @@ final class AppModel: ObservableObject {
         guard let i = store.workspaceIndex(wsId) else { return }
         for t in store.state.workspaces[i].tabs {
             pool.close(t.id)
-            posts.forgetTab(t.id)
         }
         store.deleteWorkspace(wsId)
     }

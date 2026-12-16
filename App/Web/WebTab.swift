@@ -41,6 +41,15 @@ final class WebTab: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelega
     @Published private(set) var scrollCount = 0
     /// Trang tumblr.com/following: tên các blog đọc được (để nhập vào Nhóm Media). Chỉ đọc.
     @Published private(set) var foundBlogs: [String] = []
+
+    // Chẩn đoán "vì sao tab không có bài"
+    private(set) var capCount = 0
+    private(set) var lastCapAt: Date?
+    private(set) var lastCapUrl = ""
+    private(set) var postsFound = 0
+    private(set) var lastPostsAt: Date?
+    private(set) var lastNavError: String?
+    private(set) var loadedAt: Date?
     /// Đang tải file từ Telegram Web qua trang này (không cho ngủ)
     var busyCount = 0
     var lastUsed = Date()
@@ -256,6 +265,9 @@ final class WebTab: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelega
         switch k {
         case "cap":
             guard let u = body["u"] as? String, let b = body["b"] as? String else { return }
+            capCount += 1
+            lastCapAt = Date()
+            lastCapUrl = String(u.prefix(200))
             if u.contains("/user/following") { collectBlogs(json: b) }
             let platform = Platforms.detect(u) ?? Platforms.detect(currentUrl)
             guard let platform else { return }
@@ -288,10 +300,20 @@ final class WebTab: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelega
     private func ingest(platform: String, body: String) {
         let tabId = self.tabId
         let posts = model.posts
-        Task {
+        Task { [weak self] in
             let list = await JSEngine.shared.extract(platform: platform, body: body)
-            if !list.isEmpty { await MainActor.run { posts.ingest(tabId: tabId, list: list) } }
+            if !list.isEmpty {
+                await MainActor.run {
+                    posts.ingest(tabId: tabId, list: list)
+                    self?.notePosts(list.count)
+                }
+            }
         }
+    }
+
+    private func notePosts(_ n: Int) {
+        postsFound += n
+        lastPostsAt = Date()
     }
 
     /// Danh sách post (dạng JS) do trang gửi lên → chuẩn hóa → thêm vào tab
@@ -355,6 +377,8 @@ final class WebTab: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelega
     private func addFound(_ names: [String]) {
         let add = Feeds.cleanList(names).filter { !foundBlogs.contains($0) }
         if !add.isEmpty { foundBlogs += add }
+        // Nhớ danh sách đang follow (chỉ đọc) để gợi ý user khi gõ "t "
+        if !names.isEmpty { model.follows.add("tumblr", Feeds.cleanList(names)) }
     }
 
     private static let reservedPaths: Set<String> = [
@@ -420,6 +444,7 @@ final class WebTab: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelega
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        loadedAt = Date()
         scanScripts()
     }
 
@@ -437,6 +462,7 @@ final class WebTab: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelega
         if ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled { return }
         if ns.domain == "WebKitErrorDomain" && ns.code == 102 { return }
         let url = (ns.userInfo[NSURLErrorFailingURLStringErrorKey] as? String) ?? currentUrl
+        lastNavError = ns.localizedDescription
         Log.add("web", "load failed \(url)", error: error)
     }
 

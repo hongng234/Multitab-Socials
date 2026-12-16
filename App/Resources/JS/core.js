@@ -216,5 +216,94 @@ var mt = (function () {
     return ((Number(id) / 1e15) * Math.PI).toString(36).replace(/(0+|\.)/g, '');
   }
 
-  return { xSynToken: xSynToken, extract: extract, platformOfUrl: platformOfUrl, fbFullPhoto: fbFullPhoto, fbVideo: fbVideo, normList: function (j) { try { return JSON.stringify(normList(JSON.parse(j))); } catch (e) { return '[]'; } } };
+  // ---------- Story Instagram (giống main/stories.js): đọc danh sách story nhúng sẵn trong trang ----------
+  function igFindReels(objs) {
+    var out = [];
+    var seen = [];
+    function add(r) {
+      if (r && typeof r === 'object' && Array.isArray(r.items)) out.push(r);
+    }
+    function walk(o, d) {
+      if (!o || typeof o !== 'object' || d > 40 || seen.indexOf(o) >= 0) return;
+      seen.push(o);
+      var a = o.xdt_api__v1__feed__reels_media;
+      if (a && typeof a === 'object') {
+        (a.reels_media || []).forEach(add);
+        if (a.reels) for (var rk in a.reels) add(a.reels[rk]);
+      }
+      var c = o.xdt_api__v1__feed__reels_media__connection;
+      if (c && Array.isArray(c.edges)) c.edges.forEach(function (e) { add(e && e.node); });
+      for (var k in o) walk(o[k], d + 1);
+    }
+    objs.forEach(function (o) { walk(o, 0); });
+    return out;
+  }
+
+  // kind 'story' (id = tên user) | 'highlight' (id = số highlight) → {found, user, private, posts}
+  function igStory(html, kind, id) {
+    try {
+      var reels = igFindReels(X().parseBody(html));
+      var want = kind === 'highlight' ? 'highlight:' + id : null;
+      var lid = String(id).toLowerCase();
+      var reel = null;
+      for (var i = 0; i < reels.length && !reel; i++) {
+        var r = reels[i];
+        if (want ? String(r.id) === want : r.user && String(r.user.username).toLowerCase() === lid) reel = r;
+      }
+      if (!reel && !want) {
+        for (var j = 0; j < reels.length && !reel; j++) if (!/^highlight:/.test(String(reels[j].id))) reel = reels[j];
+      }
+      if (!reel) {
+        var esc = String(id).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        var exists = new RegExp('"username":"' + esc + '"', 'i').test(html);
+        var priv = exists && new RegExp('"username":"' + esc + '"[^{}]{0,3000}"is_private":true|"is_private":true[^{}]{0,3000}"username":"' + esc + '"', 'i').test(html);
+        return JSON.stringify({ found: false, exists: exists, private: priv, user: str(id), posts: [] });
+      }
+      var owner = (reel.user && reel.user.username) || str(id);
+      var posts = [];
+      for (var t = 0; t < reel.items.length; t++) {
+        var it = reel.items[t];
+        var m = X().metaItemMedia(it);
+        if (!m) continue;
+        var pk = String(it.pk || String(it.id || '').split('_')[0] || m.id);
+        m.id = pk;
+        var cap = it.caption && it.caption.text;
+        posts.push({
+          platform: 'ig',
+          postId: pk,
+          user: owner,
+          date: it.taken_at ? it.taken_at * 1000 : Date.now(),
+          postUrl: kind === 'highlight' ? 'https://www.instagram.com/stories/highlights/' + id + '/' : 'https://www.instagram.com/stories/' + owner + '/' + (it.pk || '') + '/',
+          text: typeof cap === 'string' ? cap.slice(0, 500) : '',
+          story: true,
+          media: [m],
+        });
+      }
+      return JSON.stringify({ found: true, exists: true, private: false, user: owner, posts: normList(posts) });
+    } catch (e) {
+      return JSON.stringify({ found: false, exists: true, private: false, user: str(id), posts: [] });
+    }
+  }
+
+  // ---------- Story Facebook (main/fbstories.js của bản Windows) ----------
+  function fbBucket(html, user) {
+    try {
+      return str(require('fbstories').bucketOfProfile(html, user));
+    } catch (e) {
+      return '';
+    }
+  }
+
+  function fbStory(html, bucketId) {
+    try {
+      var r = require('fbstories').storyPosts(html, bucketId);
+      var list = (r && r.posts) || [];
+      for (var i = 0; i < list.length; i++) list[i].story = true;
+      return JSON.stringify(normList(list));
+    } catch (e) {
+      return '[]';
+    }
+  }
+
+  return { igStory: igStory, fbBucket: fbBucket, fbStory: fbStory, xSynToken: xSynToken, extract: extract, platformOfUrl: platformOfUrl, fbFullPhoto: fbFullPhoto, fbVideo: fbVideo, normList: function (j) { try { return JSON.stringify(normList(JSON.parse(j))); } catch (e) { return '[]'; } } };
 })();

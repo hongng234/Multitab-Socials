@@ -48,7 +48,7 @@ struct MediaScreen: View {
                                  platform: f.platform, scrollTabIds: blogTabs, apiFeed: apiOn ? f : nil, sortByDate: true)
             }
         }
-        return .tabs(allTabs)
+        return .tabs(allTabs + Feeds.extraTabIds)
     }
 }
 
@@ -97,6 +97,10 @@ struct MediaGridView: View {
     @EnvironmentObject private var downloader: Downloader
     @EnvironmentObject private var more: MoreLoader
     @EnvironmentObject private var collections: CollectionStore
+    @EnvironmentObject private var model: AppModel
+    @EnvironmentObject private var jobs: JobCenter
+    @State private var storyRoute: StoryRoute?
+    @State private var similarOf: MediaItem?
 
     @StateObject private var grid = MediaGridModel()
     @State private var frames = CellFrames()
@@ -238,6 +242,16 @@ struct MediaGridView: View {
         .onReceive(collections.$list.dropFirst()) { _ in
             if spec.collectionId != nil { refresh(immediate: true) }
         }
+        .onReceive(jobs.$title.dropFirst()) { t in
+            // Việc dài vừa xong (kiểm tra bài đã xóa, phân tích ảnh): vẽ lại để thấy kết quả
+            if t == nil { refresh(immediate: true) }
+        }
+        .sheet(item: $storyRoute) { r in
+            StorySheet(route: r)
+        }
+        .sheet(item: $similarOf) { it in
+            SimilarSheet(item: it, pool: grid.flat)
+        }
         .onChange(of: more.loading) { _, loading in
             if loading {
                 grid.appending = true
@@ -328,6 +342,9 @@ struct MediaGridView: View {
                     let r = downloader.enqueue(items: items)
                     show(tr("bulkResult", ["n": r.queued, "s": r.skipped]))
                 } label: { Label(tr("downloadGroup"), systemImage: "arrow.down.circle") }
+                if filters.group == "user", let first = sectionItems(row.section).first {
+                    fetchAllButton(first)
+                }
             }
         case .chunk(let cols):
             HStack(alignment: .top, spacing: 4) {
@@ -399,7 +416,7 @@ struct MediaGridView: View {
     // MARK: - 🌅 Từ lần trước
 
     private var allSpec: MediaSpec {
-        let tabs = store.state.workspaces.flatMap { $0.tabs.map(\.id) } + store.state.feeds.map(\.sourceTabId)
+        let tabs = store.state.workspaces.flatMap { $0.tabs.map(\.id) } + store.state.feeds.map(\.sourceTabId) + Feeds.extraTabIds
         return MediaSpec(key: "new-since", tabIds: tabs, users: nil, platform: nil, scrollTabIds: [], apiFeed: nil)
     }
 
@@ -685,6 +702,20 @@ struct MediaGridView: View {
         Button {
             search = "@" + item.post.user
         } label: { Label(tr("onlyUser", ["user": item.post.user]), systemImage: "person") }
+        fetchAllButton(item)
+        if let p = PlatformID(rawValue: item.post.platform), p == .ig || p == .fb {
+            Button {
+                storyRoute = StoryRoute(platform: p, user: item.post.user, accountId: store.accountId(forTab: item.tabId))
+            } label: { Label(tr("viewStory", ["user": item.post.user]), systemImage: "circle.dashed") }
+        }
+        if item.post.platform == "bsky" || item.post.platform == "tumblr" {
+            watchButton(item)
+        }
+        if item.media.type != .video {
+            Button {
+                similarOf = item
+            } label: { Label(tr("findSimilar"), systemImage: "square.on.square.dashed") }
+        }
         if !item.post.postUrl.isEmpty {
             Button {
                 let acc = store.accountId(forTab: item.tabId)
@@ -766,7 +797,27 @@ struct MediaGridView: View {
                 Picker(tr("colorLabel"), selection: $store.state.settings.media.color) {
                     ForEach(MediaQuery.colors, id: \.self) { t in Text(tr("color_" + t)).tag(t) }
                 }
+                Picker(tr("peopleLabel"), selection: $store.state.settings.media.people) {
+                    ForEach(MediaQuery.peoples, id: \.self) { t in Text(tr("people_" + t)).tag(t) }
+                }
+                Toggle(tr("hideDupes"), isOn: $store.state.settings.media.hideDupes)
+                Toggle(tr("goneOnly"), isOn: $store.state.settings.media.goneOnly)
                 Text(tr("colorNote"))
+                Divider()
+                Button {
+                    let items = grid.flat
+                    Task { await ImageScanner.scan(items, model: model) }
+                } label: { Label(tr("scanGrid"), systemImage: "wand.and.stars") }
+                .disabled(jobs.running)
+                Button {
+                    let list = grid.flat.map(\.post)
+                    Task {
+                        guard jobs.start(tr("goneTitle")) else { return }
+                        let r = await GoneChecker.shared.check(list, jobs: jobs)
+                        jobs.finish(tr("goneDone", ["n": r.checked, "g": r.gone]))
+                    }
+                } label: { Label(tr("goneCheck"), systemImage: "trash.slash") }
+                .disabled(jobs.running)
             } label: {
                 Label(tr("moreFilters"), systemImage: "slider.horizontal.3")
             }
@@ -777,6 +828,35 @@ struct MediaGridView: View {
             }
         } label: {
             Image(systemName: query.hasExtraFilter || filters.type != "all" ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+        }
+    }
+
+    /// ⇣ Lấy hết bài của user (không có cho Telegram)
+    @ViewBuilder
+    private func fetchAllButton(_ item: MediaItem) -> some View {
+        if let p = PlatformID(rawValue: item.post.platform), p != .tg {
+            Button {
+                let acc = store.accountId(forTab: item.tabId)
+                let tabId = item.tabId
+                Task { await model.userFetcher.fetchAll(platform: p, user: item.post.user, tabId: tabId, accountId: acc) }
+            } label: { Label(tr("fetchAll", ["user": item.post.user]), systemImage: "arrow.down.to.line.compact") }
+            .disabled(jobs.running)
+        }
+    }
+
+    /// 🔔 Theo dõi user (Bluesky / Tumblr): kiểm tra bài mới mỗi lần mở app
+    private func watchButton(_ item: MediaItem) -> some View {
+        let key = item.post.platform + ":" + item.post.user
+        let on = store.state.settings.watchUsers.contains(key)
+        return Button {
+            if on {
+                store.state.settings.watchUsers.removeAll { $0 == key }
+            } else {
+                store.state.settings.watchUsers.append(key)
+            }
+            show(tr(on ? "watchOff" : "watchOn", ["user": item.post.user]))
+        } label: {
+            Label(tr(on ? "unwatchUser" : "watchUser", ["user": item.post.user]), systemImage: on ? "bell.slash" : "bell")
         }
     }
 
@@ -936,6 +1016,7 @@ struct MediaCell: View {
             .overlay(alignment: .topLeading) {
                 HStack(spacing: 3) {
                     if item.post.story == true { badge(tr("badgeStory")) }
+                    if GoneChecker.shared.isGone(item.post.key) { badge(tr("badgeGone")) }
                     if item.post.media.count > 1 { badge("\(item.index + 1)/\(item.post.media.count)") }
                 }
                 .padding(5)
@@ -967,5 +1048,132 @@ struct MediaCell: View {
             .padding(.horizontal, 5).padding(.vertical, 2)
             .background(.black.opacity(0.55), in: Capsule())
             .foregroundStyle(.white)
+    }
+}
+
+
+// MARK: - Story
+
+struct StoryRoute: Identifiable {
+    let platform: PlatformID
+    let user: String
+    let accountId: String
+    var id: String { platform.rawValue + ":" + user }
+}
+
+/// Tải trang story (như trình duyệt) rồi hiện các story đọc được
+struct StorySheet: View {
+    let route: StoryRoute
+    @EnvironmentObject private var model: AppModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var loading = true
+    @State private var problem: String?
+    @State private var count = 0
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if loading {
+                    ProgressView(tr("storyLoading"))
+                } else if let problem {
+                    Text(problem).multilineTextAlignment(.center).foregroundStyle(.secondary).padding(30)
+                } else if count == 0 {
+                    Text(tr("storyNone", ["user": route.user])).foregroundStyle(.secondary).padding(30)
+                } else {
+                    MediaGridView(spec: spec, title: tr("storyTitle", ["user": route.user]))
+                }
+            }
+            .navigationTitle(tr("storyTitle", ["user": route.user]))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(tr("done")) { dismiss() }
+                }
+            }
+        }
+        .task {
+            let r = await model.stories.fetch(platform: route.platform, user: route.user, accountId: route.accountId)
+            problem = r.problem
+            count = r.count
+            loading = false
+        }
+    }
+
+    private var spec: MediaSpec {
+        // IG: chỉ story của người này. FB: tên trong story có thể khác tên trang → hiện mọi story FB đã xem
+        let users: Set<String>? = route.platform == .ig ? [route.user.lowercased()] : nil
+        return MediaSpec(key: "stories:" + route.id, tabIds: [Feeds.storiesTabId], users: users, platform: route.platform.rawValue,
+                         scrollTabIds: [], apiFeed: nil, sortByDate: true)
+    }
+}
+
+// MARK: - Ảnh giống ảnh này
+
+struct SimilarSheet: View {
+    let item: MediaItem
+    let pool: [MediaItem]
+    @EnvironmentObject private var model: AppModel
+    @EnvironmentObject private var store: AppStore
+    @Environment(\.dismiss) private var dismiss
+    @State private var results: [MediaItem]?
+    @State private var lightbox: LightboxRoute?
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                content
+            }
+            .navigationTitle(tr("findSimilar"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(tr("done")) { dismiss() }
+                }
+            }
+            .fullScreenCover(item: $lightbox) { r in
+                LightboxView(items: r.items, index: r.index)
+            }
+        }
+        .task { await find() }
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        if let results {
+            if results.isEmpty {
+                Text(tr("similarNone")).foregroundStyle(.secondary).padding(30)
+            } else {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 3), spacing: 4) {
+                    ForEach(Array(results.enumerated()), id: \.element.id) { i, it in
+                        MediaCell(item: it, selecting: false, selected: false)
+                            .onTapGesture { lightbox = LightboxRoute(items: results, index: i) }
+                    }
+                }
+                .padding(4)
+            }
+            Text(tr("similarNote")).font(.caption).foregroundStyle(.secondary).padding()
+        } else {
+            ProgressView().padding(40)
+        }
+    }
+
+    private func find() async {
+        var target = VisionIndex.shared.get(item.id)
+        if target == nil || target?.h == 0, let url = item.media.gridImage {
+            let cookies = await model.accounts.cookies(for: store.accountId(forTab: item.tabId))
+            let img = await ImageLoader.shared.load(url, platform: PlatformID(rawValue: item.post.platform), cookies: cookies, maxPixel: 400, priority: true)
+            if let img {
+                let id = item.id
+                target = await Task.detached { VisionIndex.shared.analyzeNow(id, image: img, full: false) }.value
+            }
+        }
+        guard let t = target, t.h != 0 else {
+            results = []
+            return
+        }
+        let snap = VisionIndex.shared.snapshot()
+        let list = pool
+        let id = item.id
+        results = await Task.detached { MediaGrid.similar(to: t, in: list, vision: snap, exclude: id) }.value
     }
 }

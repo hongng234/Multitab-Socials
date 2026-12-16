@@ -268,6 +268,21 @@ final class PostStore: ObservableObject {
 
     var savedCount: Int { posts.count }
 
+    private var userCacheVersion = -1
+    private var userCache: [String: [String: Int]] = [:]
+
+    /// Số bài theo user, theo từng mạng (cho gợi ý user, thống kê)
+    func usersByPlatform() -> [String: [String: Int]] {
+        if userCacheVersion == version { return userCache }
+        var m: [String: [String: Int]] = [:]
+        for p in posts.values where !p.user.isEmpty {
+            m[p.platform, default: [:]][p.user, default: 0] += 1
+        }
+        userCache = m
+        userCacheVersion = version
+        return m
+    }
+
     private func scheduleSave() {
         dirty = true
         guard saveTask == nil else { return }

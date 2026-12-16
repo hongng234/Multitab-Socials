@@ -410,8 +410,11 @@ struct RemoteImage: View {
         if Task.isCancelled { return }
         image = img
         failed = img == nil
-        if let colorId, let img, !ColorIndex.shared.has(colorId) {
-            Task.detached(priority: .background) { ColorIndex.shared.record(colorId, image: img) }
+        if let colorId, let img {
+            if !ColorIndex.shared.has(colorId) {
+                Task.detached(priority: .background) { ColorIndex.shared.record(colorId, image: img) }
+            }
+            VisionIndex.shared.enqueue(colorId, image: img)
         }
     }
 }

@@ -54,6 +54,13 @@ enum Feeds {
 
     static func isFeedTab(_ tabId: String) -> Bool { tabId.hasPrefix(tabPrefix) }
 
+    /// Tab ảo chứa bài lấy được khi kiểm tra user đang theo dõi (lúc mở app)
+    static let watchTabId = "watch:main"
+    /// Tab ảo chứa story IG / FB đã xem
+    static let storiesTabId = "stories:main"
+    /// Các tab ảo luôn tính vào nguồn "Tất cả"
+    static let extraTabIds = [watchTabId, storiesTabId]
+
     /// Tiền tố Tumblr của ô nhập nhanh: t, tb, tum, tumblr
     static var tumblrAliases: Set<String> {
         Set(Platforms.aliases.filter { $0.value == .tumblr }.map(\.key))

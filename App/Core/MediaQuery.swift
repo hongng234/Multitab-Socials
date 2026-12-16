@@ -13,6 +13,9 @@ struct MediaQuery: Equatable {
     var group = "none"        // none | user | day | post
     var groupSort = "recent"  // recent | az | count
     var search = ""
+    var people = "all"        // all | face | person | none
+    var goneOnly = false
+    var hideDupes = false
     /// Chỉ bài thấy lần đầu sau mốc này (ms). 0 = không lọc (màn hình "Từ lần trước")
     var since: Double = 0
     /// Chip lọc user (màn hình "Từ lần trước"), chữ thường
@@ -30,6 +33,9 @@ struct MediaQuery: Equatable {
         sort = f.sort
         group = f.group
         groupSort = f.groupSort
+        people = f.people
+        goneOnly = f.goneOnly
+        hideDupes = f.hideDupes
         self.search = search
     }
 
@@ -40,9 +46,10 @@ struct MediaQuery: Equatable {
     static let sorts = ["seen", "posted", "oldest", "largest", "videoFirst", "notDownloaded", "random"]
     static let groups = ["none", "user", "day", "post"]
     static let groupSorts = ["recent", "az", "count"]
+    static let peoples = ["all", "face", "person", "none"]
 
     /// Có bộ lọc phụ nào đang bật (để tô nút lọc)
-    var hasExtraFilter: Bool { minSize != "all" || orient != "all" || color != "all" }
+    var hasExtraFilter: Bool { minSize != "all" || orient != "all" || color != "all" || people != "all" || goneOnly }
 }
 
 // MARK: - Tìm không dấu: "@user", "#tag", từ thường
@@ -149,6 +156,9 @@ struct GridContext {
     var downloaded = Set<String>()
     var colors: [String: String] = [:]
     var firstSeen: [String: Double] = [:]
+    /// Bài đã bị xóa trên mạng (khóa post)
+    var gone = Set<String>()
+    var vision: [String: VisionInfo] = [:]
     var columns = 2
     var randomSeed: UInt64 = 1
     var lang = "vi"
@@ -208,12 +218,69 @@ enum MediaGrid {
             }
             if q.color != "all", ctx.colors[it.id] != q.color { return false }
             if q.since > 0, (ctx.firstSeen[it.post.key] ?? 0) <= q.since { return false }
+            if q.goneOnly, !ctx.gone.contains(it.post.key) { return false }
+            if q.people != "all" {
+                // Chỉ tính ảnh đã phân tích
+                guard let v = ctx.vision[it.id], v.analyzed else { return false }
+                switch q.people {
+                case "face": if v.f == 0 { return false }
+                case "person": if !v.p { return false }
+                case "none": if v.p { return false }
+                default: break
+                }
+            }
             if !terms.isEmpty {
                 let f = FoldCache.shared.get(it.post)
                 if !terms.matches(who: f.who, text: f.text) { return false }
             }
             return true
         }
+    }
+
+    // MARK: Ảnh trùng
+
+    /// Bỏ ảnh gần giống ảnh đã có trước nó (dHash cách nhau ≤ 3 bit, cùng màu chủ đạo nếu biết).
+    /// Tìm nhanh: hai mã cách ≤ 3 bit thì chắc chắn trùng nhau ít nhất một trong 4 khúc 16 bit.
+    static func dedupe(_ list: [MediaItem], _ ctx: GridContext) -> [MediaItem] {
+        var buckets: [[UInt16: [(UInt64, String?)]]] = Array(repeating: [:], count: 4)
+        var out: [MediaItem] = []
+        out.reserveCapacity(list.count)
+        for it in list {
+            guard let v = ctx.vision[it.id], v.h != 0 else {
+                out.append(it)
+                continue
+            }
+            let color = ctx.colors[it.id]
+            var dup = false
+            for i in 0..<4 where !dup {
+                let part = UInt16(truncatingIfNeeded: v.h >> (16 * UInt64(i)))
+                for (h, c) in buckets[i][part] ?? [] where VisionIndex.distance(h, v.h) <= 3 {
+                    if c == nil || color == nil || c == color {
+                        dup = true
+                        break
+                    }
+                }
+            }
+            if dup { continue }
+            for i in 0..<4 {
+                let part = UInt16(truncatingIfNeeded: v.h >> (16 * UInt64(i)))
+                buckets[i][part, default: []].append((v.h, color))
+            }
+            out.append(it)
+        }
+        return out
+    }
+
+    /// Ảnh giống ảnh này nhất (dHash gần), gần nhất trước
+    static func similar(to target: VisionInfo, in list: [MediaItem], vision: [String: VisionInfo], exclude: String, maxDistance: Int = 12) -> [MediaItem] {
+        var scored: [(Int, Int, MediaItem)] = []
+        for (i, it) in list.enumerated() where it.id != exclude {
+            guard let v = vision[it.id], v.h != 0 else { continue }
+            let d = VisionIndex.distance(v.h, target.h)
+            if d <= maxDistance { scored.append((d, i, it)) }
+        }
+        scored.sort { (a: (Int, Int, MediaItem), b: (Int, Int, MediaItem)) -> Bool in a.0 == b.0 ? a.1 < b.1 : a.0 < b.0 }
+        return scored.map { $0.2 }
     }
 
     // MARK: Xếp
@@ -470,6 +537,7 @@ enum MediaGrid {
                 list = list.filter { users.contains($0.post.user.lowercased()) }
             }
         }
+        if q.hideDupes { list = dedupe(list, ctx) }
         list = sort(list, q, ctx)
         if let stable, q.sort == "seen" {
             let r = applyStable(list, stable, mode: mode)
@@ -483,5 +551,44 @@ enum MediaGrid {
         out.flat = l.flat
         out.marks = l.marks
         return out
+    }
+}
+
+// MARK: - Gợi ý user khi gõ "t ", "x ", "b ", "i "...
+
+enum UserSuggest {
+    /// "t ser" / "t:ser" / "t @ser" → (tumblr, "ser"). Chữ đầu phải là tên tắt mạng xã hội.
+    static func parse(_ raw: String) -> (platform: PlatformID, partial: String)? {
+        guard let m = raw.firstMatch("^([a-z]+)(?:\\s*:\\s*|\\s+)@?([\\w.\\-]*)$", options: .caseInsensitive),
+              let p = Platforms.aliases[m[1].lowercased()] else { return nil }
+        return (p, m[2])
+    }
+
+    /// Xếp gợi ý: khớp đầu tên trước, rồi khớp giữa tên; cùng loại thì nặng ký (hay gặp) trước.
+    /// Không phân biệt hoa thường / dấu. Bỏ tên trùng đúng chữ đang gõ.
+    static func rank(_ partial: String, candidates: [String: Double], limit: Int = 8) -> [String] {
+        let q = TextFold.fold(partial)
+        var scored: [(Int, Double, String)] = []
+        var seen = Set<String>()
+        for (name, w) in candidates {
+            let f = TextFold.fold(name)
+            if f.isEmpty || seen.contains(f) || f == q { continue }
+            let kind: Int
+            if q.isEmpty || f.hasPrefix(q) {
+                kind = 0
+            } else if f.contains(q) {
+                kind = 1
+            } else {
+                continue
+            }
+            seen.insert(f)
+            scored.append((kind, w, name))
+        }
+        scored.sort { (a: (Int, Double, String), b: (Int, Double, String)) -> Bool in
+            if a.0 != b.0 { return a.0 < b.0 }
+            if a.1 != b.1 { return a.1 > b.1 }
+            return a.2.lowercased() < b.2.lowercased()
+        }
+        return scored.prefix(limit).map { $0.2 }
     }
 }
