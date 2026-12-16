@@ -192,7 +192,7 @@ struct ZoomableRemoteImage: View {
                 return
             }
             let cookies = await model.accounts.cookies(for: accountId)
-            let img = await ImageLoader.shared.load(url, platform: platform, cookies: cookies, maxPixel: 4096)
+            let img = await ImageLoader.shared.load(url, platform: platform, cookies: cookies, maxPixel: 4096, priority: true)
             image = img
             failed = img == nil
         }

@@ -125,6 +125,8 @@ struct MediaSpec: Equatable {
     var apiFeed: MediaFeed?
     /// Xếp theo ngày đăng (nhóm) thay vì theo thứ tự bắt được
     var sortByDate = false
+    /// ★ Bộ sưu tập: lấy media từ bộ sưu tập này thay vì từ các tab
+    var collectionId: String? = nil
 
     static func tabs(_ ids: [String]) -> MediaSpec {
         MediaSpec(key: ids.joined(separator: ","), tabIds: ids, users: nil, platform: nil, scrollTabIds: ids, apiFeed: nil)

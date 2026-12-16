@@ -138,6 +138,11 @@ struct MediaSettings: Codable, Hashable {
     var hideDownloaded: Bool = false
     var size: Double = 230
     var group: String = "none"
+    var groupSort: String = "recent"
+    var sort: String = "seen"
+    var minSize: String = "all"
+    var orient: String = "all"
+    var color: String = "all"
 
     init() {}
 
@@ -150,7 +155,17 @@ struct MediaSettings: Codable, Hashable {
         hideDownloaded = c.bool(.hideDownloaded)
         size = c.num(.size, 230)
         group = c.str(.group, "none")
+        if !MediaQuery.groups.contains(group) { group = "none" }
+        if !MediaQuery.types.contains(type) { type = "all" }
+        groupSort = MediaSettings.pick(c.str(.groupSort), MediaQuery.groupSorts)
+        sort = MediaSettings.pick(c.str(.sort), MediaQuery.sorts)
+        minSize = MediaSettings.pick(c.str(.minSize), MediaQuery.sizes)
+        orient = MediaSettings.pick(c.str(.orient), MediaQuery.orients)
+        color = MediaSettings.pick(c.str(.color), MediaQuery.colors)
     }
+
+    /// Giá trị lạ (file cũ / file bản Windows) → giá trị đầu tiên
+    private static func pick(_ v: String, _ allowed: [String]) -> String { allowed.contains(v) ? v : allowed[0] }
 }
 
 enum SaveTarget: String, Codable, CaseIterable {

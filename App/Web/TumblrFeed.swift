@@ -33,6 +33,24 @@ final class TumblrFeedFetcher {
     /// Khóa "feedId:blog"
     private var blogs: [String: BlogState] = [:]
     private var pausedUntil: Date?
+    /// Nhóm đã dựng lại tiến độ từ bộ nhớ đệm (mở lại app không lật lại từ đầu)
+    private var restored = Set<String>()
+
+    /// Tiến độ từng blog suy ra từ bài đã lưu: offset = số bài đã có, bài cũ nhất = ngày cũ nhất.
+    /// Không lưu riêng offset, nên bộ nhớ đệm có bỏ bớt bài thì cũng không báo nhầm "đã lấy hết" (bài học 9.1).
+    private func restoreIfNeeded(_ feed: MediaFeed) {
+        guard !restored.contains(feed.id), model.posts.cacheLoaded else { return }
+        restored.insert(feed.id)
+        let stats = model.posts.userStats(tabId: feed.sourceTabId)
+        for name in feed.users {
+            let k = feed.id + ":" + name
+            guard blogs[k] == nil, let s = stats[name], s.count > 0 else { continue }
+            var st = BlogState()
+            st.offset = s.count
+            st.oldest = s.oldest
+            blogs[k] = st
+        }
+    }
 
     init(model: AppModel) {
         self.model = model
@@ -45,6 +63,7 @@ final class TumblrFeedFetcher {
     /// Kéo xuống để làm mới: lấy lại từ bài mới nhất
     func reset(feedId: String) {
         forget(feedId: feedId)
+        restored.insert(feedId)
     }
 
     /// Số blog đã lấy hết / tổng số (hiện trong giao diện)
@@ -64,6 +83,7 @@ final class TumblrFeedFetcher {
             result.problem = L10n.t("tbRateLimited")
             return result
         }
+        restoreIfNeeded(feed)
         var pending: [(String, BlogState)] = []
         for name in feed.users {
             let st: BlogState = blogs[feed.id + ":" + name] ?? BlogState()
@@ -105,6 +125,12 @@ final class TumblrFeedFetcher {
                 switch r {
                 case .success(let page):
                     st.fails = 0
+                    // Sắp hết lượt (1.000/giờ, 5.000/ngày): nghỉ tới lúc Tumblr mở lại
+                    if let left = page.dayLeft, left <= 5 {
+                        pausedUntil = Date().addingTimeInterval(page.dayReset ?? 3600)
+                    } else if let left = page.hourLeft, left <= 5 {
+                        pausedUntil = Date().addingTimeInterval(page.hourReset ?? 900)
+                    }
                     st.offset += page.rawCount
                     if let o = page.oldest { st.oldest = min(st.oldest, o) }
                     if page.rawCount < TumblrFeedFetcher.pageSize || (page.total.map { st.offset >= $0 } ?? false) {
@@ -148,6 +174,10 @@ final class TumblrFeedFetcher {
             if !queue.isEmpty { try? await Task.sleep(nanoseconds: 400_000_000) }
         }
         result.finished = feed.users.allSatisfy { blogs[feed.id + ":" + $0]?.done == true }
+        if let until = pausedUntil, until > Date(), !result.finished {
+            Log.add("tumblr-api", "quota nearly used, pausing until \(until)")
+            result.problem = L10n.t("tbRateLimited")
+        }
         return result
     }
 
@@ -157,6 +187,11 @@ final class TumblrFeedFetcher {
         var rawCount: Int
         var total: Int?
         var oldest: Double?
+        /// Lượt gọi còn lại và số giây tới lúc đặt lại (header x-ratelimit-*)
+        var hourLeft: Int?
+        var hourReset: Double?
+        var dayLeft: Int?
+        var dayReset: Double?
     }
 
     nonisolated static func pageUrl(blog: String, key: String, offset: Int) -> URL? {
@@ -175,8 +210,14 @@ final class TumblrFeedFetcher {
         guard let url = pageUrl(blog: blog, key: key, offset: offset) else { throw NetError.noUrl }
         var req = URLRequest(url: url)
         req.timeoutInterval = 30
-        let body = try await Net.text(req)
-        return parsePage(body)
+        let (data, http) = try await Net.data(req)
+        var page = parsePage(String(decoding: data, as: UTF8.self))
+        func num(_ name: String) -> Double? { (http.value(forHTTPHeaderField: name)).flatMap { Double($0.trimmingCharacters(in: .whitespaces)) } }
+        page.hourLeft = num("X-Ratelimit-Perhour-Remaining").map { Int($0) }
+        page.hourReset = num("X-Ratelimit-Perhour-Reset")
+        page.dayLeft = num("X-Ratelimit-Perday-Remaining").map { Int($0) }
+        page.dayReset = num("X-Ratelimit-Perday-Reset")
+        return page
     }
 
     /// Đọc số bài, tổng số bài, ngày bài cũ nhất từ JSON của API

@@ -21,7 +21,16 @@ final class AppStore: ObservableObject {
     init(fileURL: URL? = nil) {
         let url = fileURL ?? AppStore.dataDir().appendingPathComponent("state.json")
         self.fileURL = url
+        let bak = url.appendingPathExtension("bak")
         if let data = try? Data(contentsOf: url), let s = try? JSONDecoder().decode(AppState.self, from: data) {
+            state = s
+        } else if let data = try? Data(contentsOf: bak), let s = try? JSONDecoder().decode(AppState.self, from: data) {
+            // File chính hỏng: cất riêng để xem lại, dùng bản dự phòng
+            if FileManager.default.fileExists(atPath: url.path) {
+                let broken = url.deletingPathExtension().appendingPathExtension("broken-\(Int(Date().timeIntervalSince1970)).json")
+                try? FileManager.default.moveItem(at: url, to: broken)
+            }
+            Log.add("store", "state.json unreadable, restored from .bak")
             state = s
         } else {
             state = AppState.fresh()
@@ -44,6 +53,11 @@ final class AppStore: ObservableObject {
             let enc = JSONEncoder()
             enc.outputFormatting = [.sortedKeys]
             let data = try enc.encode(state)
+            // Giữ bản trước làm .bak (đọc được mới giữ), rồi ghi file tạm + đổi tên (atomic)
+            let bak = fileURL.appendingPathExtension("bak")
+            if let old = try? Data(contentsOf: fileURL), (try? JSONDecoder().decode(AppState.self, from: old)) != nil {
+                try? old.write(to: bak, options: .atomic)
+            }
             try data.write(to: fileURL, options: .atomic)
         } catch {
             Log.add("store", "save state.json failed", error: error)

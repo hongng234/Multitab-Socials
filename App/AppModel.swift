@@ -6,6 +6,7 @@ import SwiftUI
 final class AppModel: ObservableObject {
     let store: AppStore
     let posts: PostStore
+    let collections = CollectionStore()
     let history: DownloadHistory
     private(set) var accounts: AccountStores!
     private(set) var pool: WebPool!

@@ -1,5 +1,6 @@
 import Foundation
 import Combine
+import CryptoKit
 
 /// Post bắt được từ các tab (giống main/capture.js của bản Windows).
 /// - byTab: mọi post tab đã thấy (cho lưới Media; giữ cả khi tab ngủ)
@@ -41,6 +42,7 @@ final class PostStore: ObservableObject {
                 seq += 1
                 tabMap[key] = seq
             }
+            if firstSeen[key] == nil { firstSeen[key] = nowMs() }
             if !curSet.contains(key) {
                 curSet.insert(key)
                 cur.append(key)
@@ -54,7 +56,10 @@ final class PostStore: ObservableObject {
         current[tabId] = cur
         if posts.count > PostStore.maxPosts {
             let drop = posts.count - PostStore.maxPosts
-            for k in order.prefix(drop) { posts.removeValue(forKey: k) }
+            for k in order.prefix(drop) {
+                posts.removeValue(forKey: k)
+                firstSeen.removeValue(forKey: k)
+            }
             order.removeFirst(min(drop, order.count))
         }
         tabCounts[tabId] = tabMap.count
@@ -99,6 +104,28 @@ final class PostStore: ObservableObject {
     /// Các media của những tab cho trước, mới thấy trước
     /// users: chỉ bài của những user này (chữ thường) trên nền tảng `platform`. byDate: xếp theo ngày đăng.
     func mediaItems(tabIds: [String], users: Set<String>? = nil, platform: String? = nil, byDate: Bool = false) -> [MediaItem] {
+        PostStore.buildItems(posts: posts, byTab: byTab, tabIds: tabIds, users: users, platform: platform, byDate: byDate)
+    }
+
+    /// Bản chụp dữ liệu (copy-on-write, rẻ) để lưới Media tính ở luồng nền
+    struct Snapshot {
+        let posts: [String: Post]
+        let byTab: [String: [String: Int]]
+        let firstSeen: [String: Double]
+    }
+
+    func snapshot() -> Snapshot { Snapshot(posts: posts, byTab: byTab, firstSeen: firstSeen) }
+
+    /// Số media của các bài thấy lần đầu sau mốc `since` (ms)
+    func newMediaCount(since: Double) -> Int {
+        var n = 0
+        for (k, t) in firstSeen where t > since {
+            if let p = posts[k] { n += p.media.count }
+        }
+        return n
+    }
+
+    nonisolated static func buildItems(posts: [String: Post], byTab: [String: [String: Int]], tabIds: [String], users: Set<String>?, platform: String?, byDate: Bool) -> [MediaItem] {
         var out: [MediaItem] = []
         var seen = Set<String>()
         var list: [(Post, Int, String)] = []
@@ -168,11 +195,14 @@ final class PostStore: ObservableObject {
         var seq = 0
         var posts: [Post] = []
         var tabs: [String: [String: Int]] = [:]
+        /// Lần đầu thấy post (ms), cho "Từ lần trước"
+        var seen: [String: Double] = [:]
 
-        init(seq: Int, posts: [Post], tabs: [String: [String: Int]]) {
+        init(seq: Int, posts: [Post], tabs: [String: [String: Int]], seen: [String: Double] = [:]) {
             self.seq = seq
             self.posts = posts
             self.tabs = tabs
+            self.seen = seen
         }
 
         init(from decoder: Decoder) throws {
@@ -181,7 +211,59 @@ final class PostStore: ObservableObject {
             seq = c.int(.seq, 0)
             posts = c.list(.posts, Post.self)
             tabs = (try? c.decode([String: [String: Int]].self, forKey: .tabs)) ?? [:]
+            seen = (try? c.decode([String: Double].self, forKey: .seen)) ?? [:]
         }
+    }
+
+    /// Link ảnh/video Instagram (và FB CDN) có hạn: tham số oe= là giây (hex) hết hạn.
+    /// true nếu có link hết hạn trước `before` (giây). Bài học 9.2 của bản Windows.
+    nonisolated static func expires(_ p: Post, before: Double) -> Bool {
+        for m in p.media {
+            for u in [m.url, m.thumb, m.view] {
+                guard let u, let r = u.range(of: "[?&]oe=([0-9A-Fa-f]{6,10})", options: .regularExpression) else { continue }
+                let hex = u[r].split(separator: "=").last.map(String.init) ?? ""
+                if let t = UInt64(hex, radix: 16), Double(t) < before { return true }
+            }
+        }
+        return false
+    }
+
+    /// Ảnh nhỏ dạng data: (Telegram, tới 400 KB) không ghi vào file bài: cất vào bộ nhớ đệm ảnh,
+    /// thay bằng khóa "cache:<sha>". Bài học 9.3 của bản Windows.
+    nonisolated static func stripInlineThumbs(_ p: Post) -> Post {
+        var out = p
+        for i in out.media.indices {
+            guard let t = out.media[i].thumb, t.hasPrefix("data:"), t.count > 2048 else { continue }
+            let key = "cache:" + SHA256.hash(data: Data(t.utf8)).map { String(format: "%02x", $0) }.joined()
+            if !FileManager.default.fileExists(atPath: DiskImageCache.file(for: key).path),
+               let comma = t.firstIndex(of: ","),
+               let bytes = Data(base64Encoded: String(t[t.index(after: comma)...])) {
+                DiskImageCache.write(bytes, for: key)
+            }
+            out.media[i].thumb = key
+        }
+        return out
+    }
+
+    /// Đã nạp xong bộ nhớ đệm lúc mở app (Nhóm Tumblr dựa vào đó để biết đã lấy tới đâu)
+    private(set) var cacheLoaded = false
+    /// Thời điểm (ms) lần đầu thấy mỗi post
+    private var firstSeen: [String: Double] = [:]
+
+    func firstSeen(_ key: String) -> Double { firstSeen[key] ?? 0 }
+
+    /// Số bài và ngày bài cũ nhất của từng user trong một tab (chữ thường)
+    func userStats(tabId: String) -> [String: (count: Int, oldest: Double)] {
+        var out: [String: (count: Int, oldest: Double)] = [:]
+        for k in (byTab[tabId] ?? [:]).keys {
+            guard let p = posts[k] else { continue }
+            let u = p.user.lowercased()
+            var v = out[u] ?? (0, Double.infinity)
+            v.count += 1
+            v.oldest = min(v.oldest, p.date)
+            out[u] = v
+        }
+        return out
     }
 
     var savedCount: Int { posts.count }
@@ -222,10 +304,16 @@ final class PostStore: ObservableObject {
             for (k, v) in m where keep.contains(k) { f[k] = v }
             if !f.isEmpty { tabs[t] = f }
         }
-        let file = CacheFile(seq: seq, posts: list, tabs: tabs)
+        var seenOut: [String: Double] = [:]
+        for k in keep { if let t = firstSeen[k] { seenOut[k] = t } }
+        let raw = CacheFile(seq: seq, posts: list, tabs: tabs, seen: seenOut)
         let url = PostStore.cacheURL
         DispatchQueue.global(qos: .utility).async {
             do {
+                // Bỏ bài có link sắp hết hạn (12 giờ tới), tách ảnh nhỏ data: ra file riêng
+                let limit = Date().timeIntervalSince1970 + 12 * 3600
+                var file = raw
+                file.posts = raw.posts.filter { !PostStore.expires($0, before: limit) }.map { PostStore.stripInlineThumbs($0) }
                 let data = try JSONEncoder().encode(file)
                 try data.write(to: url, options: .atomic)
             } catch {
@@ -241,7 +329,9 @@ final class PostStore: ObservableObject {
             guard let data = try? Data(contentsOf: url) else { return nil }
             return try? JSONDecoder().decode(CacheFile.self, from: data)
         }.value
+        defer { cacheLoaded = true }
         guard let file else { return }
+        let now = Date().timeIntervalSince1970
         // Post bắt được trong lúc đang nạp (trước) phải nằm trên post cũ (sau): cộng thêm file.seq
         let live = byTab
         for (t, m) in live {
@@ -251,9 +341,10 @@ final class PostStore: ObservableObject {
         }
         seq += file.seq
         var older: [String] = []
-        for p in file.posts where posts[p.key] == nil {
+        for p in file.posts where posts[p.key] == nil && !PostStore.expires(p, before: now) {
             posts[p.key] = p
             older.append(p.key)
+            if let t = file.seen[p.key], firstSeen[p.key] == nil { firstSeen[p.key] = t }
         }
         order = Array(older.reversed()) + order
         for (t, m) in file.tabs where validTabs.contains(t) {
@@ -272,6 +363,7 @@ final class PostStore: ObservableObject {
         byTab = [:]
         current = [:]
         tabCounts = [:]
+        firstSeen = [:]
         dirty = false
         saveTask?.cancel()
         saveTask = nil

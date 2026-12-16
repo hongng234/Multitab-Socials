@@ -76,8 +76,33 @@ final class DownloadHistory: ObservableObject {
 
     func has(_ key: String) -> Bool { entries[key] != nil }
 
+    private var downloadedCache: Set<String>?
+    private var downloadedVersion = -1
+
+    /// Khóa của mọi media đã tải và file còn. Tính lại khi lịch sử đổi (hoặc khi app quay lại: invalidate()),
+    /// để lưới không phải kiểm tra file cho từng ô mỗi lần vẽ.
+    func downloadedSet() -> Set<String> {
+        if let c = downloadedCache, downloadedVersion == version { return c }
+        var s = Set<String>()
+        for k in entries.keys where checkDownloaded(k) { s.insert(k) }
+        downloadedCache = s
+        downloadedVersion = version
+        return s
+    }
+
+    /// File trong Files có thể bị xóa ngoài app: tính lại khi app quay lại
+    func invalidate() {
+        downloadedCache = nil
+        version += 1
+    }
+
     /// Đã tải và file còn (file trong Files bị xóa thì coi như chưa tải; ảnh trong Photos không kiểm tra được → coi là còn)
     func isDownloaded(_ key: String) -> Bool {
+        guard entries[key] != nil else { return false }
+        return downloadedSet().contains(key)
+    }
+
+    private func checkDownloaded(_ key: String) -> Bool {
         guard let e = entries[key] else { return false }
         if let p = e.filesPath {
             let url = Downloader.documentsDir.appendingPathComponent(p)

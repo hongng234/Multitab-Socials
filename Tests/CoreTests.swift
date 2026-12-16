@@ -306,3 +306,198 @@ final class CacheTests: XCTestCase {
         XCTAssertFalse(m.isAnimatedImage)
     }
 }
+
+final class MediaQueryTests: XCTestCase {
+    private func item(_ id: String, user: String = "abc", text: String = "", date: Double = 1_700_000_000_000, type: MediaType = .photo,
+                      w: Double? = 1000, h: Double? = 800, story: Bool = false, repost: Bool = false, seq: Int = 0) -> MediaItem {
+        var m = Media(id: id, type: type, url: "https://x/\(id).jpg", ext: "jpg")
+        m.w = w
+        m.h = h
+        var p = Post(platform: "tumblr", postId: "p" + id, user: user, date: date, postUrl: "", repost: repost, text: text, media: [m])
+        if story { p.story = true }
+        return MediaItem(post: p, media: m, index: 0, tabId: "t", seq: seq)
+    }
+
+    func testFoldAndSearch() {
+        XCTAssertEqual(TextFold.fold("Đà Nẵng Ảnh"), "da nang anh")
+        let t = SearchTerms("@ABC #mèo đẹp")
+        XCTAssertEqual(t.users, ["abc"])
+        XCTAssertEqual(t.tags, ["#meo"])
+        XCTAssertEqual(t.words, ["dep"])
+        XCTAssertTrue(t.matches(who: "abc def", text: "con #meo rat dep"))
+        XCTAssertFalse(t.matches(who: "xyz", text: "con #meo rat dep"))
+        XCTAssertFalse(t.matches(who: "abc", text: "con meo rat dep"))
+    }
+
+    func testFilters() {
+        let list = [
+            item("1", text: "Phở Hà Nội", w: 2400, h: 1200),
+            item("2", type: .video, w: 500, h: 900),
+            item("3", w: 1200, h: 1200, story: true),
+            item("4", w: 400, h: 300, repost: true),
+            item("5", w: nil, h: nil),
+        ]
+        var q = MediaQuery()
+        var ctx = GridContext()
+        XCTAssertEqual(MediaGrid.filter(list, q, ctx).count, 5)
+        q.search = "pho ha noi"
+        XCTAssertEqual(MediaGrid.filter(list, q, ctx).map(\.media.id), ["1"])
+        q = MediaQuery()
+        q.type = "story"
+        XCTAssertEqual(MediaGrid.filter(list, q, ctx).map(\.media.id), ["3"])
+        q = MediaQuery()
+        q.minSize = "2000"
+        XCTAssertEqual(MediaGrid.filter(list, q, ctx).map(\.media.id), ["1"])
+        q.minSize = "hideSmall"
+        XCTAssertEqual(MediaGrid.filter(list, q, ctx).map(\.media.id), ["1", "2", "3", "5"])
+        q = MediaQuery()
+        q.orient = "portrait"
+        XCTAssertEqual(MediaGrid.filter(list, q, ctx).map(\.media.id), ["2"])
+        q.orient = "square"
+        XCTAssertEqual(MediaGrid.filter(list, q, ctx).map(\.media.id), ["3"])
+        q = MediaQuery()
+        q.hideReposts = true
+        q.hideDownloaded = true
+        ctx.downloaded = ["tumblr:1"]
+        XCTAssertEqual(MediaGrid.filter(list, q, ctx).map(\.media.id), ["2", "3", "5"])
+        q = MediaQuery()
+        q.color = "red"
+        ctx.colors = ["tumblr:2": "red"]
+        XCTAssertEqual(MediaGrid.filter(list, q, ctx).map(\.media.id), ["2"])
+    }
+
+    func testSort() {
+        let list = [item("a", date: 2, w: 10, h: 10), item("b", date: 3, type: .video, w: 100, h: 100), item("c", date: 1, w: 50, h: 50)]
+        var q = MediaQuery()
+        let ctx = GridContext()
+        XCTAssertEqual(MediaGrid.sort(list, q, ctx).map(\.media.id), ["a", "b", "c"])
+        q.sort = "posted"
+        XCTAssertEqual(MediaGrid.sort(list, q, ctx).map(\.media.id), ["b", "a", "c"])
+        q.sort = "oldest"
+        XCTAssertEqual(MediaGrid.sort(list, q, ctx).map(\.media.id), ["c", "a", "b"])
+        q.sort = "largest"
+        XCTAssertEqual(MediaGrid.sort(list, q, ctx).map(\.media.id), ["b", "c", "a"])
+        q.sort = "videoFirst"
+        XCTAssertEqual(MediaGrid.sort(list, q, ctx).map(\.media.id), ["b", "a", "c"])
+        q.sort = "random"
+        let r1 = MediaGrid.sort(list, q, ctx).map(\.media.id)
+        XCTAssertEqual(r1, MediaGrid.sort(list, q, ctx).map(\.media.id))
+        XCTAssertEqual(Set(r1), ["a", "b", "c"])
+    }
+
+    func testStableGrid() {
+        let first = [item("a"), item("b")]
+        var r = MediaGrid.applyStable(first, StableState(), mode: .top)
+        XCTAssertEqual(r.list.map(\.media.id), ["a", "b"])
+        // Bài mới khi đang cuộn giữa lưới: giữ lại, báo số
+        let more = [item("n"), item("a"), item("b")]
+        r = MediaGrid.applyStable(more, r.state, mode: .hold)
+        XCTAssertEqual(r.list.map(\.media.id), ["a", "b"])
+        XCTAssertEqual(r.newCount, 1)
+        // Đang "Tải thêm": bài cũ hơn nối xuống cuối, bài đang giữ vẫn giữ
+        let older = [item("n"), item("a"), item("b"), item("o")]
+        r = MediaGrid.applyStable(older, r.state, mode: .bottom)
+        XCTAssertEqual(r.list.map(\.media.id), ["a", "b", "o"])
+        XCTAssertEqual(r.newCount, 1)
+        // Bấm "Có N bài mới": chèn lên đầu
+        r = MediaGrid.applyStable(older, r.state, mode: .top)
+        XCTAssertEqual(r.list.map(\.media.id), ["n", "a", "b", "o"])
+        XCTAssertEqual(r.newCount, 0)
+    }
+
+    func testMasonryAndGrouping() {
+        let tall = item("t", w: 100, h: 300)
+        let list = [tall, item("x"), item("y"), item("z")]
+        let cols = MediaGrid.masonry(list, columns: 2)
+        XCTAssertEqual(cols[0].map(\.media.id), ["t"])
+        XCTAssertEqual(cols[1].map(\.media.id), ["x", "y", "z"])
+
+        let many = (0..<130).map { item("m\($0)", user: $0 < 100 ? "bob" : "amy") }
+        var q = MediaQuery()
+        var ctx = GridContext()
+        ctx.columns = 3
+        var l = MediaGrid.layout(many, q, ctx)
+        XCTAssertEqual(l.rows.count, 3) // 60 + 60 + 10
+        XCTAssertEqual(l.flat.count, 130)
+        q.group = "user"
+        l = MediaGrid.layout(many, q, ctx)
+        XCTAssertEqual(l.rows.compactMap { if case .header(let t, let n) = $0.kind { return "\(t):\(n)" } else { return nil } }, ["@bob:100", "@amy:30"])
+        q.groupSort = "az"
+        l = MediaGrid.layout(many, q, ctx)
+        XCTAssertEqual(l.flat.first?.post.user, "amy")
+        XCTAssertEqual(l.marks.map(\.label), ["amy", "bob"])
+    }
+
+    func testSinceAndUserChips() {
+        let list = [item("1", user: "a"), item("2", user: "b"), item("3", user: "b")]
+        var q = MediaQuery()
+        q.since = 100
+        var ctx = GridContext()
+        ctx.firstSeen = ["tumblr:p1": 50, "tumblr:p2": 200, "tumblr:p3": 300]
+        var out = MediaGrid.compute(list, q, ctx, stable: nil, mode: .top)
+        XCTAssertEqual(out.total, 2)
+        XCTAssertEqual(out.topUsers.first, UserCount(user: "b", count: 2))
+        q.users = ["a"]
+        out = MediaGrid.compute(list, q, ctx, stable: nil, mode: .top)
+        XCTAssertEqual(out.total, 0)
+    }
+
+    func testColorBucket() {
+        XCTAssertEqual(ColorIndex.bucket(r: 0.9, g: 0.1, b: 0.1), "red")
+        XCTAssertEqual(ColorIndex.bucket(r: 0.1, g: 0.2, b: 0.9), "blue")
+        XCTAssertEqual(ColorIndex.bucket(r: 0.2, g: 0.8, b: 0.2), "green")
+        XCTAssertEqual(ColorIndex.bucket(r: 0.95, g: 0.95, b: 0.95), "white")
+        XCTAssertEqual(ColorIndex.bucket(r: 0.05, g: 0.05, b: 0.05), "black")
+        XCTAssertEqual(ColorIndex.bucket(r: 0.5, g: 0.5, b: 0.5), "gray")
+    }
+
+    func testSettingsDecodeLenient() throws {
+        let s = try JSONDecoder().decode(MediaSettings.self, from: Data(#"{"sort":"weird","group":"user","color":"blue"}"#.utf8))
+        XCTAssertEqual(s.sort, "seen")
+        XCTAssertEqual(s.group, "user")
+        XCTAssertEqual(s.color, "blue")
+    }
+}
+
+final class CacheRulesTests: XCTestCase {
+    func testInstagramExpiry() {
+        let now = 1_800_000_000.0
+        let soon = String(UInt64(now + 3600), radix: 16)
+        let later = String(UInt64(now + 5 * 86400), radix: 16)
+        func post(_ oe: String) -> Post {
+            Post(platform: "ig", postId: oe, user: "u", date: 1, postUrl: "",
+                 media: [Media(id: "m", type: .photo, url: "https://scontent.cdninstagram.com/a.jpg?_nc=1&oe=\(oe)&x=1", ext: "jpg")])
+        }
+        XCTAssertTrue(PostStore.expires(post(soon), before: now + 12 * 3600))
+        XCTAssertFalse(PostStore.expires(post(later), before: now + 12 * 3600))
+        XCTAssertFalse(PostStore.expires(Post(platform: "x", postId: "1", user: "u", date: 1, postUrl: "", media: []), before: now))
+    }
+
+    func testInlineThumbStripped() {
+        let big = "data:image/jpeg;base64," + Data(repeating: 7, count: 4000).base64EncodedString()
+        var m = Media(id: "m", type: .photo, url: nil, ext: "jpg", thumb: big)
+        m.w = 10
+        let p = Post(platform: "tg", postId: "1", user: "u", date: 1, postUrl: "", media: [m])
+        let out = PostStore.stripInlineThumbs(p)
+        let key = out.media[0].thumb ?? ""
+        XCTAssertTrue(key.hasPrefix("cache:"))
+        XCTAssertEqual(DiskImageCache.read(key), Data(repeating: 7, count: 4000))
+    }
+
+    @MainActor
+    func testCollections() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("col-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let store = CollectionStore(fileURL: url)
+        let id = store.create(name: "  Mèo  ")
+        let m = Media(id: "m1", type: .photo, url: "https://x/1.jpg", ext: "jpg")
+        let p = Post(platform: "x", postId: "1", user: "u", date: 1, postUrl: "", media: [m])
+        let it = MediaItem(post: p, media: m, index: 0, tabId: "t", seq: 0)
+        XCTAssertEqual(store.add([it, it], to: id), 1)
+        XCTAssertEqual(store.add([it], to: id), 0)
+        XCTAssertEqual(store.get(id)?.name, "Mèo")
+        XCTAssertEqual(store.get(id)?.items.map(\.id), ["x:m1"])
+        store.remove(["x:m1"], from: id)
+        XCTAssertEqual(store.get(id)?.items.count, 0)
+    }
+}

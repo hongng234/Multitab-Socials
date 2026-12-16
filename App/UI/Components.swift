@@ -90,12 +90,74 @@ enum DiskImageCache {
     }
 }
 
+// MARK: - Hàng chờ tải ảnh lưới (bài học 9.5 của bản Windows)
+
+/// Tối đa `limit` ảnh tải cùng lúc. Ô xin sau cùng (đang nhìn) được phục vụ trước.
+/// Ô bị hủy (cuộn qua) thì rời hàng. Yêu cầu treo quá `timeout` giây thì bỏ.
+actor ImageGate {
+    static let shared = ImageGate(limit: 12)
+    static let timeout: TimeInterval = 15
+
+    private let limit: Int
+    private var running = 0
+    private var waiters: [(id: UUID, cont: CheckedContinuation<Bool, Never>)] = []
+    private var cancelledEarly = Set<UUID>()
+
+    init(limit: Int) {
+        self.limit = limit
+    }
+
+    /// true = được tải; false = task đã bị hủy trong lúc chờ
+    func enter() async -> Bool {
+        if Task.isCancelled { return false }
+        if running < limit {
+            running += 1
+            return true
+        }
+        let id = UUID()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { (c: CheckedContinuation<Bool, Never>) in
+                self.park(id, c)
+            }
+        } onCancel: {
+            Task { await self.cancel(id) }
+        }
+    }
+
+    private func park(_ id: UUID, _ c: CheckedContinuation<Bool, Never>) {
+        if cancelledEarly.remove(id) != nil {
+            c.resume(returning: false)
+        } else {
+            waiters.append((id, c))
+        }
+    }
+
+    private func cancel(_ id: UUID) {
+        if let i = waiters.firstIndex(where: { $0.id == id }) {
+            let w = waiters.remove(at: i)
+            w.cont.resume(returning: false)
+        } else {
+            // Hủy đến sau khi đã được tải (vô hại) hoặc trước khi kịp xếp hàng
+            if cancelledEarly.count > 500 { cancelledEarly.removeAll() }
+            cancelledEarly.insert(id)
+        }
+    }
+
+    /// Xong một ảnh: nhường chỗ cho ô xin sau cùng
+    func leave() {
+        if let w = waiters.popLast() {
+            w.cont.resume(returning: true)
+        } else {
+            running = max(0, running - 1)
+        }
+    }
+}
+
 // MARK: - Tải ảnh (có cookie đúng tài khoản + Referer, như mtm:// của bản Windows)
 
 actor ImageLoader {
     static let shared = ImageLoader()
     private let cache = NSCache<NSString, UIImage>()
-    private var inflight: [String: Task<UIImage?, Never>] = [:]
     private var cookieCache: [String: (at: Date, list: [HTTPCookie])] = [:]
 
     init() {
@@ -113,28 +175,32 @@ actor ImageLoader {
         return c.list
     }
 
-    /// maxPixel: cạnh dài tối đa sau khi thu nhỏ (0 = giữ nguyên)
-    func load(_ urlString: String, platform: PlatformID?, cookies: [HTTPCookie], maxPixel: CGFloat) async -> UIImage? {
+    /// maxPixel: cạnh dài tối đa sau khi thu nhỏ (0 = giữ nguyên).
+    /// priority: ảnh đang xem lớn, không xếp hàng. Ảnh lưới đi qua ImageGate (giới hạn số ảnh tải cùng lúc).
+    /// Ô bị cuộn khỏi màn hình (task bị hủy) thì rời hàng chờ / hủy yêu cầu mạng.
+    func load(_ urlString: String, platform: PlatformID?, cookies: [HTTPCookie], maxPixel: CGFloat, priority: Bool = false) async -> UIImage? {
         let key = "\(urlString)#\(Int(maxPixel))"
         if let img = cache.object(forKey: key as NSString) { return img }
-        if let t = inflight[key] { return await t.value }
-        let t = Task<UIImage?, Never> {
-            var data: Data?
-            if urlString.hasPrefix("data:") {
-                if let comma = urlString.firstIndex(of: ",") { data = Data(base64Encoded: String(urlString[urlString.index(after: comma)...])) }
-            } else if let cached = DiskImageCache.read(urlString) {
-                data = cached
-            } else if let url = URL(string: urlString) {
-                let req = Net.request(url, cookies: cookies, platform: platform)
-                data = try? await Net.data(req).0
-                if let data { DiskImageCache.write(data, for: urlString) }
-            }
-            guard let data else { return nil }
-            return ImageLoader.decode(data, maxPixel: maxPixel)
+        var data: Data?
+        if urlString.hasPrefix("data:") {
+            if let comma = urlString.firstIndex(of: ",") { data = Data(base64Encoded: String(urlString[urlString.index(after: comma)...])) }
+        } else {
+            data = await Task.detached(priority: .userInitiated) { DiskImageCache.read(urlString) }.value
         }
-        inflight[key] = t
-        let img = await t.value
-        inflight.removeValue(forKey: key)
+        if data == nil, !urlString.hasPrefix("cache:"), !urlString.hasPrefix("data:"), let url = URL(string: urlString) {
+            if !priority {
+                guard await ImageGate.shared.enter() else { return nil }
+            }
+            var req = Net.request(url, cookies: cookies, platform: platform)
+            req.timeoutInterval = priority ? 60 : ImageGate.timeout
+            data = try? await Net.data(req).0
+            if !priority { await ImageGate.shared.leave() }
+            if let got = data {
+                Task.detached(priority: .utility) { DiskImageCache.write(got, for: urlString) }
+            }
+        }
+        guard let data, !Task.isCancelled else { return nil }
+        let img = await Task.detached(priority: .userInitiated) { ImageLoader.decode(data, maxPixel: maxPixel) }.value
         if let img {
             let cost = Int(img.size.width * img.size.height * img.scale * img.scale * 4)
             cache.setObject(img, forKey: key as NSString, cost: cost)
@@ -307,6 +373,8 @@ struct RemoteImage: View {
     let accountId: String
     var maxPixel: CGFloat = 600
     var contentMode: ContentMode = .fill
+    /// Ô lưới: ghi màu chủ đạo của ảnh (lọc theo màu)
+    var colorId: String? = nil
 
     @EnvironmentObject private var model: AppModel
     @State private var image: UIImage?
@@ -342,6 +410,9 @@ struct RemoteImage: View {
         if Task.isCancelled { return }
         image = img
         failed = img == nil
+        if let colorId, let img, !ColorIndex.shared.has(colorId) {
+            Task.detached(priority: .background) { ColorIndex.shared.record(colorId, image: img) }
+        }
     }
 }
 
